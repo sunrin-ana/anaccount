@@ -27,6 +27,7 @@ USER spring
 EXPOSE 8080
 
 ENTRYPOINT ["java", \
+  "-XX:-UseBASE64Intrinsics", \
   "-XX:+UseContainerSupport", \
   "-XX:MaxRAMPercentage=75.0", \
   "org.springframework.boot.loader.launch.JarLauncher"]
