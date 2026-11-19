@@ -1,4 +1,4 @@
-FROM eclipse-temurin:25-jdk-alpine AS builder
+FROM amazoncorretto:25-alpine AS builder
 WORKDIR /app
 
 COPY gradlew .
@@ -12,7 +12,7 @@ RUN ./gradlew bootJar --no-daemon -x test
 
 RUN java -Djarmode=layertools -jar build/libs/*.jar extract --destination /app/extracted
 
-FROM eclipse-temurin:25-jre-alpine AS runtime
+FROM amazoncorretto:25-alpine AS runtime
 WORKDIR /app
 
 RUN addgroup -S spring && adduser -S spring -G spring
@@ -27,7 +27,6 @@ USER spring
 EXPOSE 8080
 
 ENTRYPOINT ["java", \
-  "-XX:-UseBASE64Intrinsics", \
   "-XX:+UseContainerSupport", \
   "-XX:MaxRAMPercentage=75.0", \
   "org.springframework.boot.loader.launch.JarLauncher"]
