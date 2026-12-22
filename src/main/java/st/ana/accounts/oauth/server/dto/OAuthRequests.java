@@ -2,6 +2,7 @@ package st.ana.accounts.oauth.server.dto;
 
 import com.fasterxml.jackson.databind.PropertyNamingStrategies;
 import com.fasterxml.jackson.databind.annotation.JsonNaming;
+import org.jspecify.annotations.Nullable;
 
 import java.util.Map;
 import java.util.Set;
@@ -24,7 +25,7 @@ public final class OAuthRequests {
 
     @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
     public record UpdateClientRequest(
-            String id,
+            @Nullable String id,
             String name,
             Set<String> scopes,
             Set<String> redirectUris,

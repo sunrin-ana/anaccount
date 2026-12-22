@@ -1,17 +1,15 @@
 package st.ana.accounts.oauth.server.config;
 
-import java.security.KeyPair;
-import java.security.KeyPairGenerator;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.security.interfaces.RSAPrivateKey;
-import java.security.interfaces.RSAPublicKey;
-import java.util.HashMap;
-import java.util.Map;
-import java.util.Set;
-import java.util.UUID;
-
-import org.jspecify.annotations.NonNull;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import com.nimbusds.jose.jwk.JWKSet;
+import com.nimbusds.jose.jwk.RSAKey;
+import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
+import com.nimbusds.jose.jwk.source.JWKSource;
+import com.nimbusds.jose.proc.SecurityContext;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -25,6 +23,7 @@ import org.springframework.security.config.annotation.web.configurers.oauth2.ser
 import org.springframework.security.core.Authentication;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.oauth2.core.oidc.OidcScopes;
 import org.springframework.security.oauth2.core.oidc.OidcUserInfo;
 import org.springframework.security.oauth2.core.oidc.StandardClaimNames;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
@@ -36,30 +35,39 @@ import org.springframework.security.oauth2.server.authorization.token.OAuth2Toke
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.LoginUrlAuthenticationEntryPoint;
 import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
+import org.springframework.security.web.savedrequest.HttpSessionRequestCache;
+import org.springframework.security.web.savedrequest.RequestCache;
 import org.springframework.security.web.util.matcher.MediaTypeRequestMatcher;
-
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
-import com.nimbusds.jose.jwk.JWKSet;
-import com.nimbusds.jose.jwk.RSAKey;
-import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
-import com.nimbusds.jose.jwk.source.JWKSource;
-import com.nimbusds.jose.proc.SecurityContext;
-
-import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import st.ana.accounts.oauth.client.OIDCUserPrincipal;
 import st.ana.accounts.oauth.server.service.RegisteredClientService;
 import st.ana.accounts.user.model.User;
 import st.ana.accounts.user.repository.UserRepository;
-import org.springframework.security.web.savedrequest.HttpSessionRequestCache;
-import org.springframework.security.web.savedrequest.RequestCache;
+
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.interfaces.RSAPrivateKey;
+import java.security.interfaces.RSAPublicKey;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 
 @Slf4j
 @Configuration
 @RequiredArgsConstructor
 public class OAuthServerConfig {
+
+    private static final String CLAIM_CLIENT_ID = "client_id";
+    private static final String CLAIM_USER_ID = "user_id";
+    private static final String CLAIM_USER_EMAIL = "user_email";
+    private static final String CLAIM_USER_HANDLE = "user_handle";
+    private static final String CLAIM_TYPE = "type";
+    private static final String CLAIM_GENERATION = "generation";
 
     @Value("${spring.security.oauth2.authorizationserver.issuer:http://localhost:8080}")
     private String issuerUri;
@@ -68,68 +76,57 @@ public class OAuthServerConfig {
 
     @Bean
     @Order(1)
-    public SecurityFilterChain authorizationServerSecurityFilterChain(HttpSecurity http, RegisteredClientService service, RequestCache requestCache) {
-        OAuth2AuthorizationServerConfigurer authorizationServerConfigurer = new OAuth2AuthorizationServerConfigurer();
-
+    public SecurityFilterChain authorizationServerSecurityFilterChain(
+            HttpSecurity http, RegisteredClientService service, RequestCache requestCache) {
+        OAuth2AuthorizationServerConfigurer authorizationServerConfigurer =
+                new OAuth2AuthorizationServerConfigurer();
         http.securityMatcher(authorizationServerConfigurer.getEndpointsMatcher())
                 .cors(Customizer.withDefaults())
                 .csrf(AbstractHttpConfigurer::disable)
                 .securityContext(ctx -> ctx.securityContextRepository(new HttpSessionSecurityContextRepository()))
                 .requestCache(cache -> cache.requestCache(requestCache))
                 .authorizeHttpRequests(authorize -> authorize.anyRequest().authenticated())
-                .with(authorizationServerConfigurer, Customizer.withDefaults());
-
-        http.getConfigurer(OAuth2AuthorizationServerConfigurer.class)
-                .oidc(Customizer.withDefaults());
-
-        http.getConfigurer(OAuth2AuthorizationServerConfigurer.class)
-                .authorizationEndpoint(auth -> auth.consentPage("/oauth2/consent"))
-                .oidc(oidc -> oidc.userInfoEndpoint(userInfo -> userInfo.userInfoMapper(
-                        ctx -> {
-                            OAuth2Authorization authorization = ctx.getAuthorization();
-                            String principalName = authorization.getPrincipalName();
-
-                            Set<String> scopes = authorization.getAuthorizedScopes();
-                            User user = userRepository.findByHandle(principalName).orElse(null);
-
-                            Map<String, Object> claims = processClaims(user, principalName, scopes);
-
-                            return new OidcUserInfo(claims);
-                        }
-                )))
-                .registeredClientRepository(service);
-
-        http
+                .with(authorizationServerConfigurer, Customizer.withDefaults())
                 // 로그인 페이지로 이동
-                .exceptionHandling((exceptions) -> exceptions.defaultAuthenticationEntryPointFor(
+                .exceptionHandling(exceptions -> exceptions.defaultAuthenticationEntryPointFor(
                         new LoginUrlAuthenticationEntryPoint("/login"),
                         new MediaTypeRequestMatcher(MediaType.TEXT_HTML)))
-                // 수락
-                .oauth2ResourceServer((resourceServer) -> resourceServer.jwt(Customizer.withDefaults()));
+                // 리소스 서버(JWT) 인증 활성화
+                .oauth2ResourceServer(resourceServer -> resourceServer.jwt(Customizer.withDefaults()));
+
+        authorizationServerConfigurer
+                .authorizationEndpoint(auth -> auth.consentPage("/oauth2/consent"))
+                .registeredClientRepository(service)
+                .oidc(oidc -> oidc.userInfoEndpoint(userInfo -> userInfo.userInfoMapper(ctx -> {
+                    OAuth2Authorization authorization = ctx.getAuthorization();
+                    String principalName = authorization.getPrincipalName();
+                    Set<String> scopes = authorization.getAuthorizedScopes();
+                    User user = userRepository.findByHandle(principalName).orElse(null);
+                    return new OidcUserInfo(processClaims(user, principalName, scopes));
+                })));
 
         return http.build();
     }
 
-    private static @NonNull Map<String, Object> processClaims(User user, String id, Set<String> scopes) {
+    private static Map<String, Object> processClaims(User user, String subject, Set<String> scopes) {
         Map<String, Object> claims = new HashMap<>();
+        claims.put(StandardClaimNames.SUB, subject);
+        if (user == null) {
+            return claims;
+        }
 
-        if (user != null) {
-            claims.put("type", user.getGeneration()==-1?"user":"member");
-            claims.put(StandardClaimNames.SUB, id);
-            if (scopes.contains("email") && user.getEmail() != null) {
-                claims.put(StandardClaimNames.EMAIL, user.getEmail());
-                // 클라이언트는 email_verified가 true일 때만 email을 신뢰한다
-                // (OIDC Core 1.0 §5.3). 이 계정의 email은 Google 로그인으로
-                // 확인된 값이므로 검증됨으로 표시한다.
-                claims.put(StandardClaimNames.EMAIL_VERIFIED, true);
-            }
-            if (scopes.contains("profile") && user.getName() != null) {
-                claims.put(StandardClaimNames.NAME, user.getName());
-                claims.put(StandardClaimNames.PREFERRED_USERNAME, user.getHandle());
-                claims.put("generation", user.getGeneration());
-            }
-        } else {
-            claims.put(StandardClaimNames.SUB, id);
+        claims.put(CLAIM_TYPE, user.getGeneration() == -1 ? "user" : "member");
+        if (scopes.contains(OidcScopes.EMAIL) && user.getEmail() != null) {
+            claims.put(StandardClaimNames.EMAIL, user.getEmail());
+            // 클라이언트는 email_verified가 true일 때만 email을 신뢰한다
+            // (OIDC Core 1.0 §5.3). 이 계정의 email은 Google 로그인으로
+            // 확인된 값이므로 검증됨으로 표시한다.
+            claims.put(StandardClaimNames.EMAIL_VERIFIED, true);
+        }
+        if (scopes.contains(OidcScopes.PROFILE) && user.getName() != null) {
+            claims.put(StandardClaimNames.NAME, user.getName());
+            claims.put(StandardClaimNames.PREFERRED_USERNAME, user.getHandle());
+            claims.put(CLAIM_GENERATION, user.getGeneration());
         }
         return claims;
     }
@@ -137,21 +134,20 @@ public class OAuthServerConfig {
     @Bean
     public OAuth2TokenCustomizer<JwtEncodingContext> jwtTokenCustomizer() {
         return context -> {
-            if (!OAuth2TokenType.ACCESS_TOKEN.equals(context.getTokenType())) return;
-            Authentication principal = context.getPrincipal();
-            log.info("JWT : principal: {}", principal);
-            OIDCUserPrincipal p = null;
-            if (principal != null && principal.getPrincipal() instanceof OIDCUserPrincipal oidcPrincipal) {
-                p = oidcPrincipal;
+            if (!OAuth2TokenType.ACCESS_TOKEN.equals(context.getTokenType())) {
+                return;
             }
-            if (p == null) return;
+            Authentication principal = context.getPrincipal();
+            if (principal == null || !(principal.getPrincipal() instanceof OIDCUserPrincipal oidcPrincipal)) {
+                return;
+            }
 
-            String clientId = context.getRegisteredClient().getClientId();
-            User user = p.getUser();
-            context.getClaims().claim("client_id", clientId);
-            context.getClaims().claim("user_id", user.getId());
-            context.getClaims().claim("user_email", user.getEmail());
-            context.getClaims().claim("user_handle", user.getHandle());
+            User user = oidcPrincipal.getUser();
+            log.debug("Customizing access token for user {}", user.getId());
+            context.getClaims().claim(CLAIM_CLIENT_ID, context.getRegisteredClient().getClientId());
+            context.getClaims().claim(CLAIM_USER_ID, user.getId());
+            context.getClaims().claim(CLAIM_USER_EMAIL, user.getEmail());
+            context.getClaims().claim(CLAIM_USER_HANDLE, user.getHandle());
         };
     }
 
@@ -170,8 +166,8 @@ public class OAuthServerConfig {
             KeyPairGenerator keyPairGenerator = KeyPairGenerator.getInstance("RSA");
             keyPairGenerator.initialize(2048);
             return keyPairGenerator.generateKeyPair();
-        } catch (Exception ex) {
-            throw new IllegalStateException(ex);
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("Failed to generate RSA key pair", e);
         }
     }
 
@@ -201,11 +197,9 @@ public class OAuthServerConfig {
 
             private String sha256(CharSequence input) {
                 try {
-                    MessageDigest digest = MessageDigest.getInstance("SHA-256");
-                    byte[] hash = digest.digest(input.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                    StringBuilder hex = new StringBuilder(64);
-                    for (byte b : hash) hex.append(String.format("%02x", b));
-                    return hex.toString();
+                    byte[] hash = MessageDigest.getInstance("SHA-256")
+                            .digest(input.toString().getBytes(StandardCharsets.UTF_8));
+                    return HexFormat.of().formatHex(hash);
                 } catch (NoSuchAlgorithmException e) {
                     throw new IllegalStateException(e);
                 }

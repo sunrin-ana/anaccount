@@ -1,52 +1,47 @@
 package st.ana.accounts.masterkey.service;
 
-import java.io.File;
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.security.InvalidAlgorithmParameterException;
-import java.security.InvalidKeyException;
-import java.security.NoSuchAlgorithmException;
-import java.time.Duration;
-import java.util.Arrays;
-import java.util.Base64;
-import java.util.Objects;
-import java.util.Set;
-
-import javax.crypto.BadPaddingException;
-import javax.crypto.Cipher;
-import javax.crypto.IllegalBlockSizeException;
-import javax.crypto.NoSuchPaddingException;
-import javax.crypto.SecretKey;
-import javax.crypto.spec.ChaCha20ParameterSpec;
-import javax.crypto.spec.SecretKeySpec;
-
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.samstevens.totp.code.CodeGenerator;
+import dev.samstevens.totp.exceptions.CodeGenerationException;
+import dev.samstevens.totp.time.TimeProvider;
+import jakarta.annotation.PostConstruct;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.security.oauth2.server.authorization.settings.ClientSettings;
 import org.springframework.security.oauth2.server.authorization.settings.TokenSettings;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
-
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.google.common.hash.Hashing;
-
-import dev.samstevens.totp.code.CodeGenerator;
-import dev.samstevens.totp.code.CodeVerifier;
-import dev.samstevens.totp.exceptions.CodeGenerationException;
-import dev.samstevens.totp.time.TimeProvider;
-import jakarta.annotation.PostConstruct;
-import lombok.extern.slf4j.Slf4j;
 import st.ana.accounts.oauth.server.model.OAuthClient;
 import st.ana.accounts.oauth.server.service.OAuthClientService;
+
+import javax.crypto.Cipher;
+import javax.crypto.spec.ChaCha20ParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.GeneralSecurityException;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.Set;
 
 @Service
 @Slf4j
 public class MasterCodeService {
 
     private static final String MASTER_CODE_PATH = "/data/masterkey";
+    private static final String MASTER_KEY_ENV = "AMS_INITIAL_MASTER_KEY";
+    private static final int MASTER_KEY_PART_LENGTH = 64;
+    private static final int MASTER_CODE_LENGTH = 18;
+    private static final int CODE_TIME_STEP_SECONDS = 15;
+    private static final int CREDENTIAL_TIME_WINDOW_SECONDS = 300;
+    private static final int MAX_SEND_RETRIES = 3;
 
     /**
      * AMS가 로그인 완료 후 돌아갈 기본 콜백 주소.
@@ -57,96 +52,121 @@ public class MasterCodeService {
      */
     private static final String DEFAULT_AMS_REDIRECT_URI = "https://mgnt.ana.st/oauth/anaccount/callback";
 
-    private final CodeVerifier verifier;
     private final CodeGenerator generator;
     private final TimeProvider timeProvider;
     private final OAuthClientService oauthService;
     private final ObjectMapper mapper;
+    private final RestClient restClient = RestClient.create();
     private String[] masterKey;
 
     @Value("${spring.profiles.active:}")
     private String activeProfile;
 
     public MasterCodeService(
-            CodeVerifier verifier,
             CodeGenerator generator,
             TimeProvider timeProvider,
-            OAuthClientService oauthService, ObjectMapper mapper) {
-        this.verifier = verifier;
+            OAuthClientService oauthService,
+            ObjectMapper mapper) {
         this.generator = generator;
         this.timeProvider = timeProvider;
         this.oauthService = oauthService;
         this.mapper = mapper;
+        this.masterKey = loadInitialMasterKey();
+    }
 
-        File file = new File(MASTER_CODE_PATH);
-        if (!file.exists()) {
-            String mk = System.getenv("AMS_INITIAL_MASTER_KEY");
-            masterKey = mk == null ? new String[0] : mk.split("(?<=\\G.{64})");
-        } else if (file.isFile()) {
+    private static String[] loadInitialMasterKey() {
+        Path path = Path.of(MASTER_CODE_PATH);
+        if (Files.isRegularFile(path)) {
             try {
-                masterKey = Files.readString(file.toPath()).split("(?<=\\G.{64})");
-            } catch (Exception e) {
+                return splitMasterKey(Files.readString(path));
+            } catch (IOException e) {
                 log.error("Failed to read master key from file, falling back to environment variable", e);
-                String mk2 = System.getenv("AMS_INITIAL_MASTER_KEY");
-                masterKey = mk2 == null ? new String[0] : mk2.split("(?<=\\G.{64})");
             }
-        }else {
-            file.delete();
-            String mk3 = System.getenv("AMS_INITIAL_MASTER_KEY");
-            masterKey = mk3 == null ? new String[0] : mk3.split("(?<=\\G.{64})");
         }
+        return splitMasterKey(System.getenv(MASTER_KEY_ENV));
+    }
 
-        log.debug("masterKey: {}", Arrays.toString(masterKey));
+    private static String[] splitMasterKey(String value) {
+        if (value == null) {
+            return new String[0];
+        }
+        String trimmed = value.trim();
+        if (trimmed.isEmpty()) {
+            return new String[0];
+        }
+        return trimmed.split("(?<=\\G.{" + MASTER_KEY_PART_LENGTH + "})");
+    }
+
+    private boolean hasCompleteMasterKey() {
+        return masterKey != null && masterKey.length >= 3;
     }
 
     @PostConstruct
-    public void sendCredentialsToAMS() throws JsonProcessingException {
-        if(activeProfile.equals("local")) return;
-        int count = 0;
-
-        while (true) {
-            if (count > 3) {
-                log.error("Failed to send credentials to AMS after retries");
-                return;
-            }
-
-            OAuthClient c = oauthService.upsertClient(
-                    "ams",
-                    OAuthClient.builder()
-                            .name("AMS")
-                            .authenticationMethods(Set.of("client_secret_post"))
-                            .authorizationGrantTypes(Set.of("authorization_code", "refresh_token"))
-                            .redirectUris(Set.of(resolveAmsRedirectUri()))
-                            .postLogoutRedirectUris(Set.of())
-                            // Authlib(AMS)은 PKCE를 보내지 않으므로 proof key를 요구하면 authorize 단계에서 실패한다.
-                            .clientSettings(mapper.writeValueAsString(ClientSettings.builder().requireProofKey(false).requireAuthorizationConsent(false).build().getSettings()))
-                            .tokenSettings(mapper.writeValueAsString(TokenSettings.builder().accessTokenTimeToLive(Duration.ofHours(2)).refreshTokenTimeToLive(Duration.ofDays(7)).build().getSettings()))
-                            // AMS는 openid email profile을 요청한다. 등록되지 않은 scope를 요청하면 invalid_scope로 거절된다.
-                            .scopes(Set.of("openid", "email", "profile"))
-                            .build()
-            );
-
-            long current = timeProvider.getTime();
-            current -= current % 300;
-
-            try {
-                if (!Objects.requireNonNull(RestClient.builder()
-                                .build()
-                                .post()
-                                .uri(System.getenv("AMS_HOST") + "/masterkey/anaccount/secret")
-                                .body(encrypt(
-                                        "AMS_OAUTH_RESPONSE_" + c.getId() + "::" + c.getSecret(), current))
-                                .retrieve()
-                                .body(String.class))
-                        .equals("success")) {
-                    continue;
-                }
-            } catch (Exception e) {
-                count++;
-                log.error("Failed to send credentials to AMS", e);
-                continue;
-            }
+    public void sendCredentialsToAMS() {
+        if ("local".equals(activeProfile)) {
             return;
+        }
+        if (!hasCompleteMasterKey()) {
+            log.error("Master key is not initialized; skipping credential delivery to AMS");
+            return;
+        }
+
+        String amsHost = System.getenv("AMS_HOST");
+        if (amsHost == null || amsHost.isBlank()) {
+            log.error("AMS_HOST is not configured; skipping credential delivery to AMS");
+            return;
+        }
+
+        for (int attempt = 0; attempt <= MAX_SEND_RETRIES; attempt++) {
+            try {
+                OAuthClient client = oauthService.upsertClient("ams", buildAmsClient());
+                long current = alignToWindow(timeProvider.getTime());
+                String response = restClient.post()
+                        .uri(amsHost + "/masterkey/anaccount/secret")
+                        .body(encrypt(
+                                "AMS_OAUTH_RESPONSE_" + client.getId() + "::" + client.getSecret(),
+                                current))
+                        .retrieve()
+                        .body(String.class);
+
+                if ("success".equals(response)) {
+                    return;
+                }
+                log.error("Unexpected response from AMS while sending credentials: {}", response);
+            } catch (Exception e) {
+                log.error("Failed to send credentials to AMS (attempt {}/{})",
+                        attempt + 1, MAX_SEND_RETRIES + 1, e);
+            }
+        }
+
+        log.error("Failed to send credentials to AMS after retries");
+    }
+
+    private OAuthClient buildAmsClient() {
+        try {
+            // Authlib(AMS)은 PKCE를 보내지 않으므로 proof key를 요구하면 authorize 단계에서 실패한다.
+            ClientSettings clientSettings = ClientSettings.builder()
+                    .requireProofKey(false)
+                    .requireAuthorizationConsent(false)
+                    .build();
+            TokenSettings tokenSettings = TokenSettings.builder()
+                    .accessTokenTimeToLive(Duration.ofHours(2))
+                    .refreshTokenTimeToLive(Duration.ofDays(7))
+                    .build();
+
+            return OAuthClient.builder()
+                    .name("AMS")
+                    .authenticationMethods(Set.of("client_secret_post"))
+                    .authorizationGrantTypes(Set.of("authorization_code", "refresh_token"))
+                    .redirectUris(Set.of(resolveAmsRedirectUri()))
+                    .postLogoutRedirectUris(Set.of())
+                    .clientSettings(mapper.writeValueAsString(clientSettings.getSettings()))
+                    .tokenSettings(mapper.writeValueAsString(tokenSettings.getSettings()))
+                    // AMS는 openid email profile을 요청한다. 등록되지 않은 scope를 요청하면 invalid_scope로 거절된다.
+                    .scopes(Set.of("openid", "email", "profile"))
+                    .build();
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("Failed to serialize AMS client settings", e);
         }
     }
 
@@ -164,91 +184,117 @@ public class MasterCodeService {
      * @return 마스터코드가 유효한지 여부
      */
     public boolean validateMasterKey(String code) {
-        if (code == null || code.length() != 18) return false;
+        if (code == null || code.length() != MASTER_CODE_LENGTH || !hasCompleteMasterKey()) {
+            return false;
+        }
 
-        long current = timeProvider.getTime() / 15;
-        long[] timeSteps = {current, current - 1, current + 1};
+        long currentStep = timeProvider.getTime() / CODE_TIME_STEP_SECONDS;
+        long[] timeSteps = {currentStep, currentStep - 1, currentStep + 1};
 
         String[] parts = code.split("(?<=\\G.{6})");
-        if (parts.length != 3) return false;
+        if (parts.length != 3) {
+            return false;
+        }
 
-        for (long t : timeSteps) {
+        for (long step : timeSteps) {
             try {
-                if (generator.generate(masterKey[2], t).equals(parts[0])
-                        && generator.generate(masterKey[1], t).equals(parts[1])
-                        && generator.generate(masterKey[0], t).equals(parts[2])) {
+                if (constantTimeEquals(generator.generate(masterKey[2], step), parts[0])
+                        && constantTimeEquals(generator.generate(masterKey[1], step), parts[1])
+                        && constantTimeEquals(generator.generate(masterKey[0], step), parts[2])) {
                     return true;
                 }
-            } catch (CodeGenerationException ignored) {}
+            } catch (CodeGenerationException ignored) {
+                // 현재 스텝을 생성할 수 없으면 다음 스텝을 시도한다.
+            }
         }
         return false;
     }
 
     @Scheduled(initialDelay = 1000 * 60 * 60 * 24, fixedRate = 1000 * 60 * 60 * 24)
     public void requestMasterKeyUpdate() {
-        long current = timeProvider.getTime();
-        current -= current % 300;
+        if (!hasCompleteMasterKey()) {
+            log.error("Master key is not initialized; skipping master key update");
+            return;
+        }
 
+        String amsHost = System.getenv("AMS_HOST");
+        if (amsHost == null || amsHost.isBlank()) {
+            log.error("AMS_HOST is not configured; skipping master key update");
+            return;
+        }
+
+        long current = alignToWindow(timeProvider.getTime());
         try {
-            String val = RestClient.builder()
-                    .build()
-                    .patch()
-                    .uri(System.getenv("AMS_HOST") + "/api/masterkey/update")
+            String response = restClient.patch()
+                    .uri(amsHost + "/api/masterkey/update")
                     .header("X-CLIENT-ID", System.getenv("AMS_CLIENT_ID"))
-                    .body(encrypt("AMS_MASTER_" + masterKey[0] + masterKey[1] + masterKey[2], current))
+                    .body(encrypt(
+                            "AMS_MASTER_" + masterKey[0] + masterKey[1] + masterKey[2],
+                            current))
                     .retrieve()
                     .body(String.class);
 
-            if (!Objects.requireNonNull(val).startsWith("AMS_MASTER_CHANGED_")) {
-                log.error("Unexpected response from master key update: {}", val);
+            if (response == null || !response.startsWith("AMS_MASTER_CHANGED_")) {
+                log.error("Unexpected response from master key update: {}", response);
                 return;
             }
 
-            val = val.substring("AMS_MASTER_CHANGED_".length());
+            String newKey = response.substring("AMS_MASTER_CHANGED_".length());
+            String[] updatedKey = splitMasterKey(newKey);
+            if (updatedKey.length < 3) {
+                log.error("Received malformed master key from AMS");
+                return;
+            }
 
-            masterKey = val.split("(?<=\\G.{64})");
+            masterKey = updatedKey;
+            Files.writeString(Path.of(MASTER_CODE_PATH), newKey);
+        } catch (Exception e) {
+            log.error("Master key update failed", e);
+        }
+    }
 
-            Files.writeString(Path.of(MASTER_CODE_PATH), val);
-        } catch (NoSuchAlgorithmException
-                | NoSuchPaddingException
-                | CodeGenerationException
-                | InvalidAlgorithmParameterException
-                | InvalidKeyException
-                | IllegalBlockSizeException
-                | BadPaddingException
-                | IOException e) {
-            throw new IllegalStateException("Master key update failed: " + e.getMessage(), e);
+    private static long alignToWindow(long time) {
+        return time - time % CREDENTIAL_TIME_WINDOW_SECONDS;
+    }
+
+    private static boolean constantTimeEquals(String a, String b) {
+        return MessageDigest.isEqual(
+                a.getBytes(StandardCharsets.UTF_8),
+                b.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static byte[] sha256(byte[] input) {
+        try {
+            return MessageDigest.getInstance("SHA-256").digest(input);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
         }
     }
 
     private String encrypt(String plainText, long current)
-            throws NoSuchAlgorithmException, NoSuchPaddingException, InvalidKeyException, IllegalBlockSizeException,
-            BadPaddingException, InvalidAlgorithmParameterException, CodeGenerationException {
-        Cipher cipher = Cipher.getInstance("ChaCha20");
-        long tcurrnet = current/15;
+            throws GeneralSecurityException, CodeGenerationException {
+        if (!hasCompleteMasterKey()) {
+            throw new IllegalStateException("Master key is not initialized");
+        }
 
+        long currentStep = current / CODE_TIME_STEP_SECONDS;
+
+        byte[] nonceHash = sha256(generator.generate(masterKey[1], currentStep)
+                .getBytes(StandardCharsets.UTF_8));
         ChaCha20ParameterSpec param = new ChaCha20ParameterSpec(
-                Arrays.copyOfRange(
-                        Hashing.sha256()
-                                .hashBytes(generator
-                                        .generate(masterKey[1], tcurrnet)
-                                        .getBytes(StandardCharsets.UTF_8))
-                                .asBytes(),
-                        20,
-                        32),
-                Integer.parseInt(generator.generate(masterKey[0], tcurrnet)));
+                Arrays.copyOfRange(nonceHash, 20, 32),
+                Integer.parseInt(generator.generate(masterKey[0], currentStep)));
 
-        SecretKey key = new SecretKeySpec(
-                Hashing.sha256()
-                        .hashBytes(generator
-                                .generate(masterKey[2], tcurrnet)
-                                .getBytes(StandardCharsets.UTF_8))
-                        .asBytes(),
+        SecretKeySpec key = new SecretKeySpec(
+                sha256(generator.generate(masterKey[2], currentStep)
+                        .getBytes(StandardCharsets.UTF_8)),
                 "ChaCha20");
 
+        Cipher cipher = Cipher.getInstance("ChaCha20");
         cipher.init(Cipher.ENCRYPT_MODE, key, param);
 
-        return Base64.getEncoder().encodeToString(cipher.doFinal(plainText.getBytes(StandardCharsets.UTF_8))) + "@"
-                + Long.toHexString(current);
+        String cipherText = Base64.getEncoder()
+                .encodeToString(cipher.doFinal(plainText.getBytes(StandardCharsets.UTF_8)));
+        return cipherText + "@" + Long.toHexString(current);
     }
 }

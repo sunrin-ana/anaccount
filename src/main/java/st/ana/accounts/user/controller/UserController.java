@@ -3,12 +3,12 @@ package st.ana.accounts.user.controller;
 import dev.samstevens.totp.time.TimeProvider;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.core.endpoint.OAuth2ParameterNames;
 import org.springframework.security.oauth2.core.oidc.user.OidcUser;
-import org.springframework.security.oauth2.core.user.OAuth2User;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -24,22 +24,25 @@ import java.util.Set;
 
 @Slf4j
 @Controller
+@RequiredArgsConstructor
 public class UserController {
+
+    private static final String ADMIN_EMAIL = "ana@sunrint.hs.kr";
 
     private final UserRepository userRepository;
     private final TimeProvider time;
 
-    public UserController(UserRepository userRepository, TimeProvider time) {
-        this.userRepository = userRepository;
-        this.time = time;
-    }
-
     @GetMapping("/continue")
     public String continuePage(Authentication authentication) {
-        if(!authentication.isAuthenticated()) return "redirect:/login";
-        if(authentication.getPrincipal() == null) return "redirect:/login";
-
-        if(authentication.getPrincipal() instanceof UnknownOAuthPrincipal) return "redirect:/signup";
+        if (authentication == null || !authentication.isAuthenticated()) {
+            return "redirect:/login";
+        }
+        if (authentication.getPrincipal() == null) {
+            return "redirect:/login";
+        }
+        if (authentication.getPrincipal() instanceof UnknownOAuthPrincipal) {
+            return "redirect:/signup";
+        }
         return "redirect:/";
     }
 
@@ -75,13 +78,21 @@ public class UserController {
 
     @GetMapping("/signup")
     public String signupPage(@AuthenticationPrincipal OidcUser auth, Model model) {
-        if(auth == null) return "redirect:/login";
-        log.info("auth: {}", auth instanceof UnknownOAuthPrincipal);
-        log.info("auth: {}", auth);
-        if(!(auth instanceof UnknownOAuthPrincipal principal)) return "redirect:/";
+        if (auth == null) {
+            return "redirect:/login";
+        }
+        if (!(auth instanceof UnknownOAuthPrincipal principal)) {
+            return "redirect:/";
+        }
 
-        model.addAttribute("handle", principal.getAttributes().get("email").toString().split("@")[0]);
-        model.addAttribute("fullName", principal.getAttributes().get("given_name"));
+        String email = auth.getEmail();
+        if (email == null) {
+            log.warn("OIDC principal is missing an email attribute");
+            return "redirect:/login";
+        }
+
+        model.addAttribute("handle", email.split("@", 2)[0]);
+        model.addAttribute("fullName", principal.getAttribute("given_name"));
         return "signup";
     }
 
@@ -91,20 +102,37 @@ public class UserController {
             @RequestParam String handle,
             @RequestParam String fullName,
             @RequestParam String phone) {
-        if (handle.isEmpty() || fullName.isEmpty() || phone.isEmpty()) return "redirect:/signup?error=badReq";
-        if (userRepository.findByHandle(handle).isPresent()) return "redirect:/signup?error=handleAlreadyTaken";
+        if (auth == null) {
+            return "redirect:/login";
+        }
+        if (!(auth instanceof UnknownOAuthPrincipal)) {
+            return "redirect:/";
+        }
 
+        String email = auth.getEmail();
+        if (email == null) {
+            return "redirect:/login";
+        }
+        if (handle.isBlank() || fullName.isBlank() || phone.isBlank()) {
+            return "redirect:/signup?error=badReq";
+        }
+        if (userRepository.findByHandle(handle).isPresent()) {
+            return "redirect:/signup?error=handleAlreadyTaken";
+        }
+
+        boolean isAdmin = ADMIN_EMAIL.equals(email);
+        Instant now = Instant.now();
         User user = User.builder()
                 .id(time.getTime())
-                .email(auth.getEmail())
-                .roles(auth.getEmail().equals("ana@sunrint.hs.kr") ? Set.of("ROLE_ADMIN", "ROLE_MEMBER") : Set.of("ROLE_USER"))
+                .email(email)
+                .roles(isAdmin ? Set.of("ROLE_ADMIN", "ROLE_MEMBER") : Set.of("ROLE_USER"))
                 .handle(handle)
                 .name(fullName)
                 .phoneNumber(phone)
                 .googleId(auth.getSubject())
-                .generation(auth.getEmail().equals("ana@sunrint.hs.kr") ? 0 : -1)
-                .createdAt(Instant.now())
-                .updatedAt(Instant.now())
+                .generation(isAdmin ? 0 : -1)
+                .createdAt(now)
+                .updatedAt(now)
                 .build();
 
         userRepository.save(user);

@@ -3,19 +3,19 @@ package st.ana.accounts.oauth.client;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.oauth2.client.oidc.userinfo.OidcUserRequest;
 import org.springframework.security.oauth2.client.oidc.userinfo.OidcUserService;
-import org.springframework.security.oauth2.client.userinfo.OAuth2UserRequest;
 import org.springframework.security.oauth2.core.OAuth2AuthenticationException;
+import org.springframework.security.oauth2.core.OAuth2Error;
 import org.springframework.security.oauth2.core.oidc.user.OidcUser;
 import org.springframework.stereotype.Service;
 import st.ana.accounts.user.model.User;
 import st.ana.accounts.user.repository.UserRepository;
 
-import java.util.Objects;
-import java.util.Optional;
-
 @Service
 @Slf4j
 public class OIDCUserService extends OidcUserService {
+
+    private static final String ALLOWED_EMAIL_DOMAIN = "@sunrint.hs.kr";
+
     private final UserRepository userRepository;
 
     public OIDCUserService(UserRepository userRepository) {
@@ -25,32 +25,26 @@ public class OIDCUserService extends OidcUserService {
     @Override
     public OidcUser loadUser(OidcUserRequest userRequest) throws OAuth2AuthenticationException {
         OidcUser oidcUser = super.loadUser(userRequest);
-
         String registrationId = userRequest.getClientRegistration().getRegistrationId();
-        log.info("Processing OAuth2 login for provider: {}", registrationId);
-
-        return processOIDCUser(userRequest, oidcUser);
+        log.debug("Processing OIDC login for provider: {}", registrationId);
+        return processOIDCUser(oidcUser);
     }
 
-    private OidcUser processOIDCUser(OAuth2UserRequest userRequest, OidcUser oidcUser) {
+    private OidcUser processOIDCUser(OidcUser oidcUser) {
         String email = oidcUser.getAttribute("email");
-        String name = oidcUser.getAttribute("name");
-        String providerId = oidcUser.getAttribute("sub");
-        String provider = userRequest.getClientRegistration().getRegistrationId();
-
-        log.info("OIDC user - email: {}, name: {}, provider: {}", email, name, provider);
-
-        // @sunrint.hs.kr
-        if (!Objects.requireNonNull(email).endsWith("@sunrint.hs.kr")) {
-            throw new OAuth2AuthenticationException("Only @sunrint.hs.kr email addresses are allowed");
+        if (email == null || !email.endsWith(ALLOWED_EMAIL_DOMAIN)) {
+            throw new OAuth2AuthenticationException(new OAuth2Error(
+                    "access_denied",
+                    "Only @sunrint.hs.kr email addresses are allowed",
+                    null));
         }
 
-        Optional<User> user = userRepository.findByGoogleId(providerId);
-        if (user.isEmpty()) {
-            log.warn("User not found in database: {}", providerId);
-            return new UnknownOAuthPrincipal(oidcUser);
-        }
-
-        return new OIDCUserPrincipal(user.get());
+        String providerId = oidcUser.getSubject();
+        return userRepository.findByGoogleId(providerId)
+                .<OidcUser>map(OIDCUserPrincipal::new)
+                .orElseGet(() -> {
+                    log.debug("User not found in database: {}", providerId);
+                    return new UnknownOAuthPrincipal(oidcUser);
+                });
     }
 }

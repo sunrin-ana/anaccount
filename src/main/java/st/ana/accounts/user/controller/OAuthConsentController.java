@@ -26,7 +26,7 @@ public class OAuthConsentController {
 
         List<String> scopes = scopeParam.isBlank()
                 ? List.of()
-                : List.of(scopeParam.split("\\s+"));
+                : List.of(scopeParam.trim().split("\\s+"));
 
         model.addAttribute("clientId", clientId);
         model.addAttribute("clientName", clientName);
