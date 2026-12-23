@@ -83,7 +83,6 @@ public class AnamericanoController {
                 request.getSubjectRelation() != null ? request.getSubjectRelation() : "");
 
         if (!canManagePermission(authentication, request)) {
-            log.info("403");
             throw new ResponseStatusException(
                     HttpStatus.FORBIDDEN, "You don't have permission to write to this object");
         }
