@@ -5,7 +5,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import st.ana.accounts.permission.bootstrap.dto.BootstrapRequest;
-import st.ana.accounts.permission.bootstrap.dto.OwnerSubject;
 import st.ana.accounts.permission.bootstrap.exception.BootstrapConflictException;
 import st.ana.accounts.permission.bootstrap.repository.BootstrapLockRepository;
 import st.ana.accounts.permission.model.RelationTuple;
@@ -28,41 +27,41 @@ public class BootstrapTransactionService {
     @Transactional
     public BootstrapResult bootstrap(BootstrapRequest request) {
         // 행 잠금으로 동일 Object의 bootstrap 요청을 직렬화한다.
-        lockRepository.findByKeyForUpdate(request.objectNamespace(), request.objectId(), OWNER_RELATION)
+        lockRepository.findByKeyForUpdate(request.getObjectNamespace(), request.getObjectId(), OWNER_RELATION)
                 .orElseThrow(() -> new IllegalStateException("Bootstrap lock row is missing"));
 
         List<RelationTuple> existingOwners = tupleRepository.findByObjectNamespaceAndObjectIdAndRelation(
-                request.objectNamespace(), request.objectId(), OWNER_RELATION);
+                request.getObjectNamespace(), request.getObjectId(), OWNER_RELATION);
 
         if (!existingOwners.isEmpty()) {
             return existingOwners.stream()
-                    .filter(existing -> matches(existing, request.owner()))
+                    .filter(existing -> matches(existing, request))
                     .findFirst()
                     .map(existing -> {
                         log.info(
                                 "Idempotent bootstrap retry for {}:{} owner {}:{}",
-                                request.objectNamespace(),
-                                request.objectId(),
-                                request.owner().subjectType(),
-                                request.owner().subjectId());
+                                request.getObjectNamespace(),
+                                request.getObjectId(),
+                                request.getSubjectType(),
+                                request.getSubjectId());
                         return new BootstrapResult(existing, false);
                     })
                     .orElseThrow(() -> new BootstrapConflictException("Owner already exists for this object"));
         }
 
         RelationTuple created = anamericanoService.write(
-                request.objectNamespace(),
-                request.objectId(),
+                request.getObjectNamespace(),
+                request.getObjectId(),
                 OWNER_RELATION,
-                request.owner().subjectType(),
-                request.owner().subjectId(),
+                request.getSubjectType(),
+                request.getSubjectId(),
                 null);
         return new BootstrapResult(created, true);
     }
 
-    private static boolean matches(RelationTuple tuple, OwnerSubject owner) {
-        return owner.subjectType().equals(tuple.getSubjectType())
-                && owner.subjectId().equals(tuple.getSubjectId())
+    private static boolean matches(RelationTuple tuple, BootstrapRequest request) {
+        return request.getSubjectType().equals(tuple.getSubjectType())
+                && request.getSubjectId().equals(tuple.getSubjectId())
                 && tuple.getSubjectRelation() == null;
     }
 }

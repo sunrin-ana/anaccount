@@ -264,9 +264,8 @@ class BootstrapApiTest {
         String body = objectMapper.writeValueAsString(Map.of(
                 "object_namespace", objectNamespace,
                 "object_id", objectId,
-                "owner", Map.of(
-                        "subject_type", subjectType,
-                        "subject_id", subjectId)));
+                "subject_type", subjectType,
+                "subject_id", subjectId));
 
         HttpRequest.Builder builder = HttpRequest.newBuilder(
                         URI.create(base() + "/api/anamericano/bootstrap"))

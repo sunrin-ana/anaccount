@@ -41,19 +41,20 @@ public class BootstrapController {
         log.info(
                 "Bootstrap requested by service {}: {}:{} owner {}:{}",
                 serviceId,
-                sanitizeForLog(request.objectNamespace()),
-                sanitizeForLog(request.objectId()),
-                sanitizeForLog(request.owner().subjectType()),
-                sanitizeForLog(request.owner().subjectId()));
+                sanitizeForLog(request.getObjectNamespace()),
+                sanitizeForLog(request.getObjectId()),
+                sanitizeForLog(request.getSubjectType()),
+                sanitizeForLog(request.getSubjectId()));
 
         BootstrapResult result = bootstrapService.bootstrap(scopes, request);
         RelationTuple tuple = result.tuple();
-        BootstrapResponse response = new BootstrapResponse(
-                tuple.getObjectNamespace(),
-                tuple.getObjectId(),
-                tuple.getRelation(),
-                tuple.getSubjectType(),
-                tuple.getSubjectId());
+        BootstrapResponse response = BootstrapResponse.builder()
+                .objectNamespace(tuple.getObjectNamespace())
+                .objectId(tuple.getObjectId())
+                .relation(tuple.getRelation())
+                .subjectType(tuple.getSubjectType())
+                .subjectId(tuple.getSubjectId())
+                .build();
 
         HttpStatus status = result.created() ? HttpStatus.CREATED : HttpStatus.OK;
         return ResponseEntity.status(status).body(response);
