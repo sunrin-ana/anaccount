@@ -18,6 +18,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 import st.ana.accounts.oauth.client.OIDCUserPrincipal;
+import st.ana.accounts.oauth.server.token.AccessTokenClaims;
 import st.ana.accounts.permission.dto.PermissionCheckDto;
 import st.ana.accounts.permission.dto.RelationTupleRequest;
 import st.ana.accounts.permission.model.RelationTuple;
@@ -250,6 +251,9 @@ public class AnamericanoController {
         }
 
         if (principal instanceof Jwt jwt) {
+            if (!AccessTokenClaims.TOKEN_TYPE_USER.equals(jwt.getClaimAsString(AccessTokenClaims.CLAIM_TOKEN_TYPE))) {
+                return Optional.empty();
+            }
             String handle = jwt.getClaimAsString("user_handle");
             String id = handle != null ? handle : jwt.getSubject();
             if (id != null) {

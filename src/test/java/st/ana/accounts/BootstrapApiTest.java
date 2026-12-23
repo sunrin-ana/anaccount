@@ -8,18 +8,22 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.ActiveProfiles;
+import st.ana.accounts.oauth.server.model.OAuthClient;
+import st.ana.accounts.oauth.server.repository.OAuthClientRepository;
+import st.ana.accounts.oauth.server.service.OAuthClientService;
 import st.ana.accounts.permission.bootstrap.repository.BootstrapLockRepository;
 import st.ana.accounts.permission.repository.RelationTupleRepository;
 import st.ana.accounts.permission.service.AnamericanoService;
-import st.ana.accounts.service.repository.RegisteredServiceRepository;
-import st.ana.accounts.service.service.ServiceCredentialService;
-import st.ana.accounts.service.service.ServiceCredentialService.IssuedService;
 
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Base64;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -36,7 +40,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 class BootstrapApiTest {
 
     private static final String SERVICE_ID = "anannouncement";
+    private static final String OTHER_CLIENT_ID = "openidonly";
     private static final String NAMESPACE = "announcement";
+    private static final String BOOTSTRAP_SCOPE = "permission:bootstrap:" + NAMESPACE;
 
     @LocalServerPort
     private int port;
@@ -45,10 +51,10 @@ class BootstrapApiTest {
     private ObjectMapper objectMapper;
 
     @Autowired
-    private ServiceCredentialService credentialService;
+    private OAuthClientService oauthClientService;
 
     @Autowired
-    private RegisteredServiceRepository serviceRepository;
+    private OAuthClientRepository oauthClientRepository;
 
     @Autowired
     private RelationTupleRepository tupleRepository;
@@ -65,21 +71,16 @@ class BootstrapApiTest {
     void setUp() {
         tupleRepository.deleteAll();
         lockRepository.deleteAll();
-        serviceRepository.deleteAll();
+        oauthClientRepository.deleteAll();
     }
 
     @Test
     void bootstrapRegistersFirstOwner() throws Exception {
-        IssuedService issued = registerService(true, Set.of(NAMESPACE));
+        String token = registerAndIssueToken(SERVICE_ID, Set.of(BOOTSTRAP_SCOPE), BOOTSTRAP_SCOPE);
 
-        HttpResponse<String> response = bootstrap(
-                issued.credential(),
-                NAMESPACE,
-                "123",
-                "user",
-                "alice");
+        HttpResponse<String> response = bootstrap(token, NAMESPACE, "123", "user", "alice");
 
-        assertThat(response.statusCode()).isEqualTo(201);
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(201);
         JsonNode body = objectMapper.readTree(response.body());
         assertThat(body.path("object_namespace").asText()).isEqualTo(NAMESPACE);
         assertThat(body.path("object_id").asText()).isEqualTo("123");
@@ -92,8 +93,8 @@ class BootstrapApiTest {
     }
 
     @Test
-    void bootstrapRejectsMissingOrInvalidCredential() throws Exception {
-        registerService(true, Set.of(NAMESPACE));
+    void bootstrapRejectsMissingOrInvalidToken() throws Exception {
+        registerClient(SERVICE_ID, Set.of(BOOTSTRAP_SCOPE));
 
         HttpResponse<String> missing = bootstrap(null, NAMESPACE, "123", "user", "alice");
         HttpResponse<String> invalid = bootstrap("not-a-valid-token", NAMESPACE, "123", "user", "alice");
@@ -104,51 +105,52 @@ class BootstrapApiTest {
     }
 
     @Test
-    void bootstrapRejectsDisabledService() throws Exception {
-        IssuedService issued = registerService(false, Set.of(NAMESPACE));
-
-        HttpResponse<String> response = bootstrap(
-                issued.credential(),
-                NAMESPACE,
-                "123",
-                "user",
-                "alice");
-
-        assertThat(response.statusCode()).isEqualTo(401);
-        assertThat(tupleRepository.findAll()).isEmpty();
-    }
-
-    @Test
     void bootstrapRejectsUnauthorizedNamespace() throws Exception {
-        IssuedService issued = registerService(true, Set.of(NAMESPACE));
+        String token = registerAndIssueToken(SERVICE_ID, Set.of(BOOTSTRAP_SCOPE), BOOTSTRAP_SCOPE);
 
-        HttpResponse<String> response = bootstrap(
-                issued.credential(),
-                "assignment",
-                "123",
-                "user",
-                "alice");
+        HttpResponse<String> response = bootstrap(token, "assignment", "123", "user", "alice");
 
         assertThat(response.statusCode()).isEqualTo(403);
         assertThat(tupleRepository.findAll()).isEmpty();
     }
 
     @Test
-    void bootstrapRejectsInvalidOwnerInformation() throws Exception {
-        IssuedService issued = registerService(true, Set.of(NAMESPACE));
+    void bootstrapRejectsClientWithoutBootstrapScope() throws Exception {
+        String token = registerAndIssueToken(OTHER_CLIENT_ID, Set.of("openid"), "openid");
 
-        HttpResponse<String> blankSubject = bootstrap(
-                issued.credential(),
-                NAMESPACE,
-                "123",
-                "user",
-                " ");
-        HttpResponse<String> invalidSubjectType = bootstrap(
-                issued.credential(),
-                NAMESPACE,
-                "123",
-                "user!",
-                "alice");
+        HttpResponse<String> response = bootstrap(token, NAMESPACE, "123", "user", "alice");
+
+        assertThat(response.statusCode()).isEqualTo(403);
+        assertThat(tupleRepository.findAll()).isEmpty();
+    }
+
+    @Test
+    void serviceTokenIsRejectedByUserApi() throws Exception {
+        String token = registerAndIssueToken(SERVICE_ID, Set.of(BOOTSTRAP_SCOPE), BOOTSTRAP_SCOPE);
+
+        String body = objectMapper.writeValueAsString(Map.of(
+                "subject_type", "user",
+                "subject_id", "alice",
+                "relation", "owner",
+                "object_namespace", NAMESPACE,
+                "object_id", "123"));
+        HttpRequest request = HttpRequest.newBuilder(URI.create(base() + "/api/anamericano/check"))
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json")
+                .header("Authorization", "Bearer " + token)
+                .POST(HttpRequest.BodyPublishers.ofString(body))
+                .build();
+        HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+
+        assertThat(response.statusCode()).isEqualTo(401);
+    }
+
+    @Test
+    void bootstrapRejectsInvalidOwnerInformation() throws Exception {
+        String token = registerAndIssueToken(SERVICE_ID, Set.of(BOOTSTRAP_SCOPE), BOOTSTRAP_SCOPE);
+
+        HttpResponse<String> blankSubject = bootstrap(token, NAMESPACE, "123", "user", " ");
+        HttpResponse<String> invalidSubjectType = bootstrap(token, NAMESPACE, "123", "user!", "alice");
 
         assertThat(blankSubject.statusCode()).isEqualTo(400);
         assertThat(invalidSubjectType.statusCode()).isEqualTo(400);
@@ -157,41 +159,34 @@ class BootstrapApiTest {
 
     @Test
     void bootstrapIsIdempotentForSameOwnerAndConflictsForDifferentOwner() throws Exception {
-        IssuedService issued = registerService(true, Set.of(NAMESPACE));
+        String token = registerAndIssueToken(SERVICE_ID, Set.of(BOOTSTRAP_SCOPE), BOOTSTRAP_SCOPE);
 
-        HttpResponse<String> first = bootstrap(
-                issued.credential(), NAMESPACE, "123", "user", "alice");
-        HttpResponse<String> retry = bootstrap(
-                issued.credential(), NAMESPACE, "123", "user", "alice");
-        HttpResponse<String> conflict = bootstrap(
-                issued.credential(), NAMESPACE, "123", "user", "bob");
+        HttpResponse<String> first = bootstrap(token, NAMESPACE, "123", "user", "alice");
+        HttpResponse<String> retry = bootstrap(token, NAMESPACE, "123", "user", "alice");
+        HttpResponse<String> conflict = bootstrap(token, NAMESPACE, "123", "user", "bob");
 
-        assertThat(first.statusCode()).isEqualTo(201);
-        assertThat(retry.statusCode()).isEqualTo(200);
-        assertThat(conflict.statusCode()).isEqualTo(409);
+        assertThat(first.statusCode()).as(first.body()).isEqualTo(201);
+        assertThat(retry.statusCode()).as(retry.body()).isEqualTo(200);
+        assertThat(conflict.statusCode()).as(conflict.body()).isEqualTo(409);
         assertThat(tupleRepository.findByObjectNamespaceAndObjectId(NAMESPACE, "123")).hasSize(1);
     }
 
     @Test
-    void credentialRotationBlocksPreviousCredential() throws Exception {
-        IssuedService issued = registerService(true, Set.of(NAMESPACE));
-        String oldCredential = issued.credential();
+    void rotatedClientSecretTakesEffect() throws Exception {
+        OAuthClient issued = registerClient(SERVICE_ID, Set.of(BOOTSTRAP_SCOPE));
+        OAuthClient rotated = oauthClientService.rotateSecret(SERVICE_ID);
 
-        String newCredential = credentialService.rotateCredential(SERVICE_ID).credential();
+        HttpResponse<String> oldSecret = tokenResponse(SERVICE_ID, issued.getSecret(), BOOTSTRAP_SCOPE);
+        String newToken = issueToken(SERVICE_ID, rotated.getSecret(), BOOTSTRAP_SCOPE);
+        HttpResponse<String> response = bootstrap(newToken, NAMESPACE, "123", "user", "alice");
 
-        HttpResponse<String> oldResponse = bootstrap(
-                oldCredential, NAMESPACE, "123", "user", "alice");
-        HttpResponse<String> newResponse = bootstrap(
-                newCredential, NAMESPACE, "123", "user", "alice");
-
-        assertThat(oldResponse.statusCode()).isEqualTo(401);
-        assertThat(newResponse.statusCode()).isEqualTo(201);
-        assertThat(tupleRepository.findAll()).hasSize(1);
+        assertThat(oldSecret.statusCode()).isNotEqualTo(200);
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(201);
     }
 
     @Test
     void concurrentBootstrapRequestsCreateOnlyOneOwner() throws Exception {
-        IssuedService issued = registerService(true, Set.of(NAMESPACE));
+        String token = registerAndIssueToken(SERVICE_ID, Set.of(BOOTSTRAP_SCOPE), BOOTSTRAP_SCOPE);
         int requestCount = 4;
         ExecutorService executor = Executors.newFixedThreadPool(requestCount);
         CountDownLatch start = new CountDownLatch(1);
@@ -202,7 +197,7 @@ class BootstrapApiTest {
                 String subjectId = "user-" + i;
                 futures.add(executor.submit(() -> {
                     start.await(5, TimeUnit.SECONDS);
-                    return bootstrap(issued.credential(), NAMESPACE, "123", "user", subjectId);
+                    return bootstrap(token, NAMESPACE, "123", "user", subjectId);
                 }));
             }
             start.countDown();
@@ -220,12 +215,47 @@ class BootstrapApiTest {
         }
     }
 
-    private IssuedService registerService(boolean enabled, Set<String> namespaces) {
-        return credentialService.registerService(SERVICE_ID, "AnAnnouncement", namespaces, enabled);
+    private OAuthClient registerClient(String clientId, Set<String> scopes) {
+        return oauthClientService.upsertClient(clientId, OAuthClient.builder()
+                .id(clientId)
+                .name(clientId)
+                .scopes(new HashSet<>(scopes))
+                .redirectUris(new HashSet<>())
+                .postLogoutRedirectUris(new HashSet<>())
+                .authenticationMethods(new HashSet<>(Set.of("client_secret_basic")))
+                .authorizationGrantTypes(new HashSet<>(Set.of("client_credentials")))
+                .allowedRoles(new HashSet<>())
+                .clientSettings("{}")
+                .tokenSettings("{}")
+                .build());
+    }
+
+    private String registerAndIssueToken(String clientId, Set<String> scopes, String requestedScope) throws Exception {
+        OAuthClient issued = registerClient(clientId, scopes);
+        return issueToken(clientId, issued.getSecret(), requestedScope);
+    }
+
+    private String issueToken(String clientId, String clientSecret, String scope) throws Exception {
+        HttpResponse<String> response = tokenResponse(clientId, clientSecret, scope);
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+        return objectMapper.readTree(response.body()).path("access_token").asText();
+    }
+
+    private HttpResponse<String> tokenResponse(String clientId, String clientSecret, String scope) throws Exception {
+        String form = "grant_type=client_credentials&scope=" + URLEncoder.encode(scope, StandardCharsets.UTF_8);
+        String basic = "Basic " + Base64.getEncoder()
+                .encodeToString((clientId + ":" + clientSecret).getBytes(StandardCharsets.UTF_8));
+        HttpRequest request = HttpRequest.newBuilder(URI.create(base() + "/oauth2/token"))
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .header("Accept", "application/json")
+                .header("Authorization", basic)
+                .POST(HttpRequest.BodyPublishers.ofString(form))
+                .build();
+        return httpClient.send(request, HttpResponse.BodyHandlers.ofString());
     }
 
     private HttpResponse<String> bootstrap(
-            String credential,
+            String token,
             String objectNamespace,
             String objectId,
             String subjectType,
@@ -239,14 +269,18 @@ class BootstrapApiTest {
                         "subject_id", subjectId)));
 
         HttpRequest.Builder builder = HttpRequest.newBuilder(
-                        URI.create("http://localhost:" + port + "/api/anamericano/bootstrap"))
+                        URI.create(base() + "/api/anamericano/bootstrap"))
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body));
-        if (credential != null) {
-            builder.header("Authorization", "Bearer " + credential);
+        if (token != null) {
+            builder.header("Authorization", "Bearer " + token);
         }
 
         return httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private String base() {
+        return "http://localhost:" + port;
     }
 }

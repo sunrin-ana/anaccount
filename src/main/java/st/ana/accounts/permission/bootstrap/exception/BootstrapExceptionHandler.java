@@ -7,16 +7,9 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import st.ana.accounts.permission.bootstrap.controller.BootstrapController;
-import st.ana.accounts.service.exception.NamespaceAccessDeniedException;
-import st.ana.accounts.service.exception.ServiceAuthenticationException;
 
 @RestControllerAdvice(assignableTypes = BootstrapController.class)
 public class BootstrapExceptionHandler {
-
-    @ExceptionHandler(ServiceAuthenticationException.class)
-    public ResponseEntity<ErrorResponse> handleUnauthorized(ServiceAuthenticationException ex) {
-        return error(HttpStatus.UNAUTHORIZED, ex.getMessage());
-    }
 
     @ExceptionHandler(NamespaceAccessDeniedException.class)
     public ResponseEntity<ErrorResponse> handleForbidden(NamespaceAccessDeniedException ex) {

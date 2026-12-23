@@ -11,10 +11,6 @@ import st.ana.accounts.permission.bootstrap.repository.BootstrapLockRepository;
 import st.ana.accounts.permission.model.RelationTuple;
 import st.ana.accounts.permission.repository.RelationTupleRepository;
 import st.ana.accounts.permission.service.AnamericanoService;
-import st.ana.accounts.service.exception.NamespaceAccessDeniedException;
-import st.ana.accounts.service.exception.ServiceAuthenticationException;
-import st.ana.accounts.service.model.RegisteredService;
-import st.ana.accounts.service.repository.RegisteredServiceRepository;
 
 import java.util.List;
 
@@ -25,23 +21,12 @@ public class BootstrapTransactionService {
 
     private static final String OWNER_RELATION = "owner";
 
-    private final RegisteredServiceRepository serviceRepository;
     private final BootstrapLockRepository lockRepository;
     private final RelationTupleRepository tupleRepository;
     private final AnamericanoService anamericanoService;
 
     @Transactional
-    public BootstrapResult bootstrap(String serviceId, BootstrapRequest request) {
-        RegisteredService service = serviceRepository.findById(serviceId)
-                .orElseThrow(() -> new ServiceAuthenticationException("Unknown service"));
-        if (!service.isEnabled()) {
-            throw new ServiceAuthenticationException("Service is disabled");
-        }
-        if (!service.getNamespaces().contains(request.objectNamespace())) {
-            throw new NamespaceAccessDeniedException(
-                    "Service is not allowed to manage namespace: " + request.objectNamespace());
-        }
-
+    public BootstrapResult bootstrap(BootstrapRequest request) {
         // 행 잠금으로 동일 Object의 bootstrap 요청을 직렬화한다.
         lockRepository.findByKeyForUpdate(request.objectNamespace(), request.objectId(), OWNER_RELATION)
                 .orElseThrow(() -> new IllegalStateException("Bootstrap lock row is missing"));

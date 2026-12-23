@@ -7,15 +7,19 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import st.ana.accounts.oauth.server.token.AccessTokenClaims;
 import st.ana.accounts.permission.bootstrap.dto.BootstrapRequest;
 import st.ana.accounts.permission.bootstrap.dto.BootstrapResponse;
 import st.ana.accounts.permission.bootstrap.service.BootstrapResult;
 import st.ana.accounts.permission.bootstrap.service.BootstrapService;
 import st.ana.accounts.permission.model.RelationTuple;
+
+import java.util.Set;
 
 @RestController
 @RequestMapping("/api/anamericano")
@@ -30,15 +34,19 @@ public class BootstrapController {
     public ResponseEntity<BootstrapResponse> bootstrap(
             @Valid @RequestBody BootstrapRequest request,
             Authentication authentication) {
+        Jwt jwt = (Jwt) authentication.getPrincipal();
+        String serviceId = jwt.getClaimAsString(AccessTokenClaims.CLAIM_CLIENT_ID);
+        Set<String> scopes = AccessTokenClaims.extractScopes(jwt);
+
         log.info(
                 "Bootstrap requested by service {}: {}:{} owner {}:{}",
-                authentication.getName(),
+                serviceId,
                 sanitizeForLog(request.objectNamespace()),
                 sanitizeForLog(request.objectId()),
                 sanitizeForLog(request.owner().subjectType()),
                 sanitizeForLog(request.owner().subjectId()));
 
-        BootstrapResult result = bootstrapService.bootstrap(authentication.getName(), request);
+        BootstrapResult result = bootstrapService.bootstrap(scopes, request);
         RelationTuple tuple = result.tuple();
         BootstrapResponse response = new BootstrapResponse(
                 tuple.getObjectNamespace(),

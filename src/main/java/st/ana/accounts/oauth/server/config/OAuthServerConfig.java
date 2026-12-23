@@ -10,9 +10,11 @@ import com.nimbusds.jose.jwk.source.JWKSource;
 import com.nimbusds.jose.proc.SecurityContext;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Primary;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.MediaType;
 import org.springframework.security.config.Customizer;
@@ -23,10 +25,14 @@ import org.springframework.security.config.annotation.web.configurers.oauth2.ser
 import org.springframework.security.core.Authentication;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.oauth2.core.AuthorizationGrantType;
+import org.springframework.security.oauth2.core.OAuth2TokenValidator;
 import org.springframework.security.oauth2.core.oidc.OidcScopes;
 import org.springframework.security.oauth2.core.oidc.OidcUserInfo;
 import org.springframework.security.oauth2.core.oidc.StandardClaimNames;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.server.authorization.OAuth2Authorization;
 import org.springframework.security.oauth2.server.authorization.OAuth2TokenType;
 import org.springframework.security.oauth2.server.authorization.settings.AuthorizationServerSettings;
@@ -40,6 +46,8 @@ import org.springframework.security.web.savedrequest.RequestCache;
 import org.springframework.security.web.util.matcher.MediaTypeRequestMatcher;
 import st.ana.accounts.oauth.client.OIDCUserPrincipal;
 import st.ana.accounts.oauth.server.service.RegisteredClientService;
+import st.ana.accounts.oauth.server.token.AccessTokenClaims;
+import st.ana.accounts.oauth.server.token.AccessTokenValidators;
 import st.ana.accounts.user.model.User;
 import st.ana.accounts.user.repository.UserRepository;
 
@@ -53,6 +61,7 @@ import java.security.interfaces.RSAPrivateKey;
 import java.security.interfaces.RSAPublicKey;
 import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -62,7 +71,6 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class OAuthServerConfig {
 
-    private static final String CLAIM_CLIENT_ID = "client_id";
     private static final String CLAIM_USER_ID = "user_id";
     private static final String CLAIM_USER_EMAIL = "user_email";
     private static final String CLAIM_USER_HANDLE = "user_handle";
@@ -77,7 +85,10 @@ public class OAuthServerConfig {
     @Bean
     @Order(1)
     public SecurityFilterChain authorizationServerSecurityFilterChain(
-            HttpSecurity http, RegisteredClientService service, RequestCache requestCache) {
+            HttpSecurity http,
+            RegisteredClientService service,
+            RequestCache requestCache,
+            @Qualifier("userResourceJwtDecoder") JwtDecoder userJwtDecoder) {
         OAuth2AuthorizationServerConfigurer authorizationServerConfigurer =
                 new OAuth2AuthorizationServerConfigurer();
         http.securityMatcher(authorizationServerConfigurer.getEndpointsMatcher())
@@ -91,8 +102,9 @@ public class OAuthServerConfig {
                 .exceptionHandling(exceptions -> exceptions.defaultAuthenticationEntryPointFor(
                         new LoginUrlAuthenticationEntryPoint("/login"),
                         new MediaTypeRequestMatcher(MediaType.TEXT_HTML)))
-                // 리소스 서버(JWT) 인증 활성화
-                .oauth2ResourceServer(resourceServer -> resourceServer.jwt(Customizer.withDefaults()));
+                // 리소스 서버(JWT) 인증 활성화 - 사용자 토큰만 허용
+                .oauth2ResourceServer(resourceServer ->
+                        resourceServer.jwt(jwt -> jwt.decoder(userJwtDecoder)));
 
         authorizationServerConfigurer
                 .authorizationEndpoint(auth -> auth.consentPage("/oauth2/consent"))
@@ -137,6 +149,20 @@ public class OAuthServerConfig {
             if (!OAuth2TokenType.ACCESS_TOKEN.equals(context.getTokenType())) {
                 return;
             }
+
+            // Client Credentials Grant: 서비스 토큰으로 명시한다.
+            if (AuthorizationGrantType.CLIENT_CREDENTIALS.equals(context.getAuthorizationGrantType())) {
+                String clientId = context.getRegisteredClient().getClientId();
+                log.debug("Customizing service access token for client {}", clientId);
+                context.getClaims().claim(AccessTokenClaims.CLAIM_TOKEN_TYPE, AccessTokenClaims.TOKEN_TYPE_SERVICE);
+                context.getClaims().claim(AccessTokenClaims.CLAIM_CLIENT_ID, clientId);
+                context.getClaims().audience(List.of(clientId));
+                return;
+            }
+
+            // 그 외 Access Token은 사용자 토큰이다.
+            context.getClaims().claim(AccessTokenClaims.CLAIM_TOKEN_TYPE, AccessTokenClaims.TOKEN_TYPE_USER);
+
             Authentication principal = context.getPrincipal();
             if (principal == null || !(principal.getPrincipal() instanceof OIDCUserPrincipal oidcPrincipal)) {
                 return;
@@ -144,7 +170,7 @@ public class OAuthServerConfig {
 
             User user = oidcPrincipal.getUser();
             log.debug("Customizing access token for user {}", user.getId());
-            context.getClaims().claim(CLAIM_CLIENT_ID, context.getRegisteredClient().getClientId());
+            context.getClaims().claim(AccessTokenClaims.CLAIM_CLIENT_ID, context.getRegisteredClient().getClientId());
             context.getClaims().claim(CLAIM_USER_ID, user.getId());
             context.getClaims().claim(CLAIM_USER_EMAIL, user.getEmail());
             context.getClaims().claim(CLAIM_USER_HANDLE, user.getHandle());
@@ -177,8 +203,27 @@ public class OAuthServerConfig {
     }
 
     @Bean
+    @Primary
     public JwtDecoder jwtDecoder(JWKSource<SecurityContext> jwkSource) {
-        return OAuth2AuthorizationServerConfiguration.jwtDecoder(jwkSource);
+        return createJwtDecoder(jwkSource, AccessTokenValidators.defaultValidator(issuerUri));
+    }
+
+    @Bean
+    public JwtDecoder userResourceJwtDecoder(JWKSource<SecurityContext> jwkSource) {
+        return createJwtDecoder(jwkSource, AccessTokenValidators.user(issuerUri));
+    }
+
+    @Bean
+    public JwtDecoder serviceResourceJwtDecoder(JWKSource<SecurityContext> jwkSource) {
+        return createJwtDecoder(jwkSource, AccessTokenValidators.service(issuerUri));
+    }
+
+    private static JwtDecoder createJwtDecoder(
+            JWKSource<SecurityContext> jwkSource, OAuth2TokenValidator<Jwt> validator) {
+        NimbusJwtDecoder decoder =
+                (NimbusJwtDecoder) OAuth2AuthorizationServerConfiguration.jwtDecoder(jwkSource);
+        decoder.setJwtValidator(validator);
+        return decoder;
     }
 
     @Bean

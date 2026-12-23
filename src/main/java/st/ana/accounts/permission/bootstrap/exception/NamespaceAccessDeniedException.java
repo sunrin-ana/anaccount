@@ -1,4 +1,4 @@
-package st.ana.accounts.service.exception;
+package st.ana.accounts.permission.bootstrap.exception;
 
 public class NamespaceAccessDeniedException extends RuntimeException {
 

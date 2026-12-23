@@ -156,14 +156,14 @@ public class MasterCodeService {
 
             return OAuthClient.builder()
                     .name("AMS")
-                    .authenticationMethods(Set.of("client_secret_post"))
-                    .authorizationGrantTypes(Set.of("authorization_code", "refresh_token"))
+                    .authenticationMethods(Set.of("client_secret_post", "client_secret_basic"))
+                    .authorizationGrantTypes(Set.of("authorization_code", "refresh_token", "client_credentials"))
                     .redirectUris(Set.of(resolveAmsRedirectUri()))
                     .postLogoutRedirectUris(Set.of())
                     .clientSettings(mapper.writeValueAsString(clientSettings.getSettings()))
                     .tokenSettings(mapper.writeValueAsString(tokenSettings.getSettings()))
                     // AMS는 openid email profile을 요청한다. 등록되지 않은 scope를 요청하면 invalid_scope로 거절된다.
-                    .scopes(Set.of("openid", "email", "profile"))
+                    .scopes(Set.of("openid", "email", "profile", "permission:bootstrap:ams"))
                     .build();
         } catch (JsonProcessingException e) {
             throw new IllegalStateException("Failed to serialize AMS client settings", e);

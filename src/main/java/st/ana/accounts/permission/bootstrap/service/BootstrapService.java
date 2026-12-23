@@ -3,11 +3,11 @@ package st.ana.accounts.permission.bootstrap.service;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
+import st.ana.accounts.oauth.server.token.AccessTokenClaims;
 import st.ana.accounts.permission.bootstrap.dto.BootstrapRequest;
-import st.ana.accounts.service.exception.NamespaceAccessDeniedException;
-import st.ana.accounts.service.exception.ServiceAuthenticationException;
-import st.ana.accounts.service.model.RegisteredService;
-import st.ana.accounts.service.repository.RegisteredServiceRepository;
+import st.ana.accounts.permission.bootstrap.exception.NamespaceAccessDeniedException;
+
+import java.util.Set;
 
 @Service
 @RequiredArgsConstructor
@@ -15,20 +15,15 @@ public class BootstrapService {
 
     private static final String OWNER_RELATION = "owner";
 
-    private final RegisteredServiceRepository serviceRepository;
     private final BootstrapLockService lockService;
     private final BootstrapTransactionService transactionService;
 
-    public BootstrapResult bootstrap(String serviceId, BootstrapRequest request) {
-        // 잠금 행을 만들기 전에 서비스 인증/Namespace 권한을 먼저 검사한다.
-        RegisteredService service = serviceRepository.findById(serviceId)
-                .orElseThrow(() -> new ServiceAuthenticationException("Unknown service"));
-        if (!service.isEnabled()) {
-            throw new ServiceAuthenticationException("Service is disabled");
-        }
-        if (!service.getNamespaces().contains(request.objectNamespace())) {
+    public BootstrapResult bootstrap(Set<String> scopes, BootstrapRequest request) {
+        // 서비스 토큰의 scope로 Bootstrap 권한과 Namespace 허용 여부를 함께 검증한다.
+        String requiredScope = AccessTokenClaims.bootstrapScope(request.objectNamespace());
+        if (!scopes.contains(requiredScope)) {
             throw new NamespaceAccessDeniedException(
-                    "Service is not allowed to manage namespace: " + request.objectNamespace());
+                    "Service is not allowed to bootstrap namespace: " + request.objectNamespace());
         }
 
         try {
@@ -37,6 +32,6 @@ public class BootstrapService {
             // 동시 요청이 먼저 잠금 행을 만든 경우. 아래 트랜잭션에서 해당 행을 잠근다.
         }
 
-        return transactionService.bootstrap(serviceId, request);
+        return transactionService.bootstrap(request);
     }
 }
