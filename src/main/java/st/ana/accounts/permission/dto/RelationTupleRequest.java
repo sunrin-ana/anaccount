@@ -24,7 +24,7 @@ public class RelationTupleRequest {
     @Size(max = 255, message = "Object ID cannot exceed 255 characters")
     private String objectId;
 
-    @NotBlank(message = "Relation is required")
+    // Owner 전용 API에서는 생략 가능하며, 일반 API에서는 서비스 계층에서 필수 검증한다.
     @Size(max = 100, message = "Relation cannot exceed 100 characters")
     @Pattern(
             regexp = "^[a-zA-Z0-9_-]+$",

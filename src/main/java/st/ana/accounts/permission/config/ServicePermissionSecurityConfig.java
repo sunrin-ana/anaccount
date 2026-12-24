@@ -1,4 +1,4 @@
-package st.ana.accounts.permission.bootstrap.config;
+package st.ana.accounts.permission.config;
 
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Bean;
@@ -19,21 +19,21 @@ import java.util.ArrayList;
 import java.util.Collection;
 
 /**
- * Owner Bootstrap API 전용 SecurityFilterChain.
+ * 서비스 인증이 필요한 Permission API 전용 SecurityFilterChain.
  *
  * <p>일반 사용자 JWT/OAuth2 리소스 서버 설정과 분리하여 OAuth2 Client Credentials로
  * 발급된 서비스 Access Token만 허용한다.
  */
 @Configuration
-public class BootstrapSecurityConfig {
+public class ServicePermissionSecurityConfig {
 
     @Bean
     @Order(0)
-    public SecurityFilterChain bootstrapSecurityFilterChain(
+    public SecurityFilterChain servicePermissionSecurityFilterChain(
             HttpSecurity http,
             @Qualifier("serviceResourceJwtDecoder") JwtDecoder serviceJwtDecoder) throws Exception {
         http
-                .securityMatcher("/api/anamericano/bootstrap")
+                .securityMatcher("/api/anamericano/owner", "/api/anamericano/owner/**")
                 .csrf(AbstractHttpConfigurer::disable)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth

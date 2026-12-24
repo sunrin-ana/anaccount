@@ -1,4 +1,4 @@
-package st.ana.accounts.permission.bootstrap.exception;
+package st.ana.accounts.permission.exception;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -6,18 +6,18 @@ import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
-import st.ana.accounts.permission.bootstrap.controller.BootstrapController;
+import st.ana.accounts.permission.controller.AnamericanoController;
 
-@RestControllerAdvice(assignableTypes = BootstrapController.class)
-public class BootstrapExceptionHandler {
+@RestControllerAdvice(assignableTypes = AnamericanoController.class)
+public class PermissionExceptionHandler {
 
     @ExceptionHandler(NamespaceAccessDeniedException.class)
     public ResponseEntity<ErrorResponse> handleForbidden(NamespaceAccessDeniedException ex) {
         return error(HttpStatus.FORBIDDEN, ex.getMessage());
     }
 
-    @ExceptionHandler(BootstrapConflictException.class)
-    public ResponseEntity<ErrorResponse> handleConflict(BootstrapConflictException ex) {
+    @ExceptionHandler(OwnerRelationConflictException.class)
+    public ResponseEntity<ErrorResponse> handleConflict(OwnerRelationConflictException ex) {
         return error(HttpStatus.CONFLICT, ex.getMessage());
     }
 
@@ -33,13 +33,13 @@ public class BootstrapExceptionHandler {
                 .map(fieldError -> fieldError.getDefaultMessage() != null
                         ? fieldError.getDefaultMessage()
                         : fieldError.getField() + " is invalid")
-                .orElse("Invalid bootstrap request");
+                .orElse("Invalid permission request");
         return error(HttpStatus.BAD_REQUEST, message);
     }
 
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<ErrorResponse> handleUnreadable(HttpMessageNotReadableException ex) {
-        return error(HttpStatus.BAD_REQUEST, "Malformed bootstrap request");
+        return error(HttpStatus.BAD_REQUEST, "Malformed permission request");
     }
 
     private static ResponseEntity<ErrorResponse> error(HttpStatus status, String message) {

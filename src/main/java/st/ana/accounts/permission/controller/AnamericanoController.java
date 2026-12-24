@@ -19,10 +19,12 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 import st.ana.accounts.oauth.client.OIDCUserPrincipal;
 import st.ana.accounts.oauth.server.token.AccessTokenClaims;
+import st.ana.accounts.permission.dto.OwnerRelationResult;
 import st.ana.accounts.permission.dto.PermissionCheckDto;
 import st.ana.accounts.permission.dto.RelationTupleRequest;
 import st.ana.accounts.permission.model.RelationTuple;
 import st.ana.accounts.permission.service.AnamericanoService;
+import st.ana.accounts.permission.service.OwnerRelationService;
 import st.ana.accounts.user.model.User;
 
 import java.util.List;
@@ -37,11 +39,55 @@ import java.util.regex.Pattern;
 @PreAuthorize("isAuthenticated()")
 public class AnamericanoController {
 
-    private static final String OWNER_RELATION = "owner";
+    private static final String OWNER_RELATION = AnamericanoService.OWNER_RELATION;
     private static final String MASTERCODE_AUTHORITY = "MASTERCODE";
     private static final Pattern IDENTIFIER_PATTERN = Pattern.compile("^[a-zA-Z0-9_-]{1,100}$");
 
     private final AnamericanoService anamericanoService;
+    private final OwnerRelationService ownerRelationService;
+
+    // ========== Service Owner Relation Operations ==========
+
+    @PostMapping("/owner")
+    @PreAuthorize("hasAuthority('SERVICE')")
+    public ResponseEntity<RelationTuple> bootstrapOwner(
+            @Valid @RequestBody RelationTupleRequest request, Authentication authentication) {
+        Jwt jwt = (Jwt) authentication.getPrincipal();
+        String serviceId = jwt.getClaimAsString(AccessTokenClaims.CLAIM_CLIENT_ID);
+        Set<String> scopes = AccessTokenClaims.extractScopes(jwt);
+
+        log.info(
+                "Owner bootstrap requested by service {}: {}:{} owner {}:{}",
+                serviceId,
+                sanitizeForLog(request.getObjectNamespace()),
+                sanitizeForLog(request.getObjectId()),
+                sanitizeForLog(request.getSubjectType()),
+                sanitizeForLog(request.getSubjectId()));
+
+        OwnerRelationResult result = ownerRelationService.bootstrap(scopes, request);
+        HttpStatus status = result.created() ? HttpStatus.CREATED : HttpStatus.OK;
+        return ResponseEntity.status(status).body(result.tuple());
+    }
+
+    @DeleteMapping("/owner")
+    @PreAuthorize("hasAuthority('SERVICE')")
+    public ResponseEntity<Void> deleteOwner(
+            @Valid @RequestBody RelationTupleRequest request, Authentication authentication) {
+        Jwt jwt = (Jwt) authentication.getPrincipal();
+        String serviceId = jwt.getClaimAsString(AccessTokenClaims.CLAIM_CLIENT_ID);
+        Set<String> scopes = AccessTokenClaims.extractScopes(jwt);
+
+        log.info(
+                "Owner delete requested by service {}: {}:{} owner {}:{}",
+                serviceId,
+                sanitizeForLog(request.getObjectNamespace()),
+                sanitizeForLog(request.getObjectId()),
+                sanitizeForLog(request.getSubjectType()),
+                sanitizeForLog(request.getSubjectId()));
+
+        ownerRelationService.delete(scopes, request);
+        return ResponseEntity.noContent().build();
+    }
 
     // ========== Permission Check Operations ==========
 

@@ -11,7 +11,7 @@ import org.springframework.test.context.ActiveProfiles;
 import st.ana.accounts.oauth.server.model.OAuthClient;
 import st.ana.accounts.oauth.server.repository.OAuthClientRepository;
 import st.ana.accounts.oauth.server.service.OAuthClientService;
-import st.ana.accounts.permission.bootstrap.repository.BootstrapLockRepository;
+import st.ana.accounts.permission.repository.PermissionLockRepository;
 import st.ana.accounts.permission.repository.RelationTupleRepository;
 import st.ana.accounts.permission.service.AnamericanoService;
 
@@ -23,6 +23,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -37,12 +38,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("local")
-class BootstrapApiTest {
+class OwnerRelationApiTest {
 
     private static final String SERVICE_ID = "anannouncement";
     private static final String OTHER_CLIENT_ID = "openidonly";
     private static final String NAMESPACE = "announcement";
-    private static final String BOOTSTRAP_SCOPE = "permission:bootstrap:" + NAMESPACE;
+    private static final String OWNER_SCOPE = "permission:owner:" + NAMESPACE;
+    private static final String LEGACY_BOOTSTRAP_SCOPE = "permission:bootstrap:" + NAMESPACE;
 
     @LocalServerPort
     private int port;
@@ -60,7 +62,7 @@ class BootstrapApiTest {
     private RelationTupleRepository tupleRepository;
 
     @Autowired
-    private BootstrapLockRepository lockRepository;
+    private PermissionLockRepository lockRepository;
 
     @Autowired
     private AnamericanoService anamericanoService;
@@ -75,10 +77,11 @@ class BootstrapApiTest {
     }
 
     @Test
-    void bootstrapRegistersFirstOwner() throws Exception {
-        String token = registerAndIssueToken(SERVICE_ID, Set.of(BOOTSTRAP_SCOPE), BOOTSTRAP_SCOPE);
+    void bootstrapOwnerRegistersFirstOwner() throws Exception {
+        String token = registerAndIssueToken(SERVICE_ID, Set.of(OWNER_SCOPE), OWNER_SCOPE);
 
-        HttpResponse<String> response = bootstrap(token, NAMESPACE, "123", "user", "alice");
+        HttpResponse<String> response = ownerRequest(
+                HttpMethod.POST, token, NAMESPACE, "123", null, "user", "alice", null);
 
         assertThat(response.statusCode()).as(response.body()).isEqualTo(201);
         JsonNode body = objectMapper.readTree(response.body());
@@ -93,40 +96,113 @@ class BootstrapApiTest {
     }
 
     @Test
-    void bootstrapRejectsMissingOrInvalidToken() throws Exception {
-        registerClient(SERVICE_ID, Set.of(BOOTSTRAP_SCOPE));
+    void deleteOwnerRemovesRelationAndIsIdempotent() throws Exception {
+        String token = registerAndIssueToken(SERVICE_ID, Set.of(OWNER_SCOPE), OWNER_SCOPE);
+        assertThat(ownerRequest(
+                        HttpMethod.POST, token, NAMESPACE, "123", null, "user", "alice", null)
+                .statusCode()).isEqualTo(201);
 
-        HttpResponse<String> missing = bootstrap(null, NAMESPACE, "123", "user", "alice");
-        HttpResponse<String> invalid = bootstrap("not-a-valid-token", NAMESPACE, "123", "user", "alice");
+        HttpResponse<String> deleted = ownerRequest(
+                HttpMethod.DELETE, token, NAMESPACE, "123", null, "user", "alice", null);
+        HttpResponse<String> retry = ownerRequest(
+                HttpMethod.DELETE, token, NAMESPACE, "123", null, "user", "alice", null);
 
-        assertThat(missing.statusCode()).isEqualTo(401);
-        assertThat(invalid.statusCode()).isEqualTo(401);
+        assertThat(deleted.statusCode()).as(deleted.body()).isEqualTo(204);
+        assertThat(retry.statusCode()).as(retry.body()).isEqualTo(204);
+        assertThat(anamericanoService.check("user", "alice", "owner", NAMESPACE, "123")).isFalse();
+        assertThat(tupleRepository.findByObjectNamespaceAndObjectId(NAMESPACE, "123")).isEmpty();
+    }
+
+    @Test
+    void deleteOwnerOnlyRemovesMatchingOwner() throws Exception {
+        String token = registerAndIssueToken(SERVICE_ID, Set.of(OWNER_SCOPE), OWNER_SCOPE);
+        assertThat(ownerRequest(
+                        HttpMethod.POST, token, NAMESPACE, "123", null, "user", "alice", null)
+                .statusCode()).isEqualTo(201);
+
+        HttpResponse<String> response = ownerRequest(
+                HttpMethod.DELETE, token, NAMESPACE, "123", null, "user", "bob", null);
+
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(204);
+        assertThat(anamericanoService.check("user", "alice", "owner", NAMESPACE, "123")).isTrue();
+        assertThat(tupleRepository.findByObjectNamespaceAndObjectId(NAMESPACE, "123")).hasSize(1);
+    }
+
+    @Test
+    void ownerApiAcceptsExplicitOwnerRelation() throws Exception {
+        String token = registerAndIssueToken(SERVICE_ID, Set.of(OWNER_SCOPE), OWNER_SCOPE);
+
+        HttpResponse<String> created = ownerRequest(
+                HttpMethod.POST, token, NAMESPACE, "123", "owner", "user", "alice", null);
+        HttpResponse<String> deleted = ownerRequest(
+                HttpMethod.DELETE, token, NAMESPACE, "123", "owner", "user", "alice", null);
+
+        assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
+        assertThat(deleted.statusCode()).as(deleted.body()).isEqualTo(204);
         assertThat(tupleRepository.findAll()).isEmpty();
     }
 
     @Test
-    void bootstrapRejectsUnauthorizedNamespace() throws Exception {
-        String token = registerAndIssueToken(SERVICE_ID, Set.of(BOOTSTRAP_SCOPE), BOOTSTRAP_SCOPE);
+    void ownerApiSupportsLegacyBootstrapScope() throws Exception {
+        String token = registerAndIssueToken(
+                SERVICE_ID, Set.of(LEGACY_BOOTSTRAP_SCOPE), LEGACY_BOOTSTRAP_SCOPE);
 
-        HttpResponse<String> response = bootstrap(token, "assignment", "123", "user", "alice");
+        HttpResponse<String> created = ownerRequest(
+                HttpMethod.POST, token, NAMESPACE, "123", null, "user", "alice", null);
+        HttpResponse<String> deleted = ownerRequest(
+                HttpMethod.DELETE, token, NAMESPACE, "123", null, "user", "alice", null);
 
-        assertThat(response.statusCode()).isEqualTo(403);
+        assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
+        assertThat(deleted.statusCode()).as(deleted.body()).isEqualTo(204);
+    }
+
+    @Test
+    void ownerApiRejectsMissingOrInvalidToken() throws Exception {
+        registerClient(SERVICE_ID, Set.of(OWNER_SCOPE));
+
+        for (HttpMethod method : List.of(HttpMethod.POST, HttpMethod.DELETE)) {
+            HttpResponse<String> missing = ownerRequest(
+                    method, null, NAMESPACE, "123", null, "user", "alice", null);
+            HttpResponse<String> invalid = ownerRequest(
+                    method, "not-a-valid-token", NAMESPACE, "123", null, "user", "alice", null);
+
+            assertThat(missing.statusCode()).isEqualTo(401);
+            assertThat(invalid.statusCode()).isEqualTo(401);
+        }
         assertThat(tupleRepository.findAll()).isEmpty();
     }
 
     @Test
-    void bootstrapRejectsClientWithoutBootstrapScope() throws Exception {
+    void ownerApiRejectsUnauthorizedNamespace() throws Exception {
+        String token = registerAndIssueToken(SERVICE_ID, Set.of(OWNER_SCOPE), OWNER_SCOPE);
+
+        HttpResponse<String> create = ownerRequest(
+                HttpMethod.POST, token, "assignment", "123", null, "user", "alice", null);
+        HttpResponse<String> delete = ownerRequest(
+                HttpMethod.DELETE, token, "assignment", "123", null, "user", "alice", null);
+
+        assertThat(create.statusCode()).isEqualTo(403);
+        assertThat(delete.statusCode()).isEqualTo(403);
+        assertThat(tupleRepository.findAll()).isEmpty();
+    }
+
+    @Test
+    void ownerApiRejectsClientWithoutOwnerScope() throws Exception {
         String token = registerAndIssueToken(OTHER_CLIENT_ID, Set.of("openid"), "openid");
 
-        HttpResponse<String> response = bootstrap(token, NAMESPACE, "123", "user", "alice");
+        HttpResponse<String> create = ownerRequest(
+                HttpMethod.POST, token, NAMESPACE, "123", null, "user", "alice", null);
+        HttpResponse<String> delete = ownerRequest(
+                HttpMethod.DELETE, token, NAMESPACE, "123", null, "user", "alice", null);
 
-        assertThat(response.statusCode()).isEqualTo(403);
+        assertThat(create.statusCode()).isEqualTo(403);
+        assertThat(delete.statusCode()).isEqualTo(403);
         assertThat(tupleRepository.findAll()).isEmpty();
     }
 
     @Test
     void serviceTokenIsRejectedByUserApi() throws Exception {
-        String token = registerAndIssueToken(SERVICE_ID, Set.of(BOOTSTRAP_SCOPE), BOOTSTRAP_SCOPE);
+        String token = registerAndIssueToken(SERVICE_ID, Set.of(OWNER_SCOPE), OWNER_SCOPE);
 
         String body = objectMapper.writeValueAsString(Map.of(
                 "subject_type", "user",
@@ -146,24 +222,38 @@ class BootstrapApiTest {
     }
 
     @Test
-    void bootstrapRejectsInvalidOwnerInformation() throws Exception {
-        String token = registerAndIssueToken(SERVICE_ID, Set.of(BOOTSTRAP_SCOPE), BOOTSTRAP_SCOPE);
+    void ownerApiRejectsInvalidOwnerInformation() throws Exception {
+        String token = registerAndIssueToken(SERVICE_ID, Set.of(OWNER_SCOPE), OWNER_SCOPE);
 
-        HttpResponse<String> blankSubject = bootstrap(token, NAMESPACE, "123", "user", " ");
-        HttpResponse<String> invalidSubjectType = bootstrap(token, NAMESPACE, "123", "user!", "alice");
+        HttpResponse<String> blankSubject = ownerRequest(
+                HttpMethod.POST, token, NAMESPACE, "123", null, "user", " ", null);
+        HttpResponse<String> invalidSubjectType = ownerRequest(
+                HttpMethod.POST, token, NAMESPACE, "123", null, "user!", "alice", null);
+        HttpResponse<String> nonOwnerRelation = ownerRequest(
+                HttpMethod.POST, token, NAMESPACE, "123", "viewer", "user", "alice", null);
+        HttpResponse<String> subjectRelation = ownerRequest(
+                HttpMethod.POST, token, NAMESPACE, "123", null, "user", "alice", "member");
+        HttpResponse<String> deleteNonOwnerRelation = ownerRequest(
+                HttpMethod.DELETE, token, NAMESPACE, "123", "viewer", "user", "alice", null);
 
         assertThat(blankSubject.statusCode()).isEqualTo(400);
         assertThat(invalidSubjectType.statusCode()).isEqualTo(400);
+        assertThat(nonOwnerRelation.statusCode()).isEqualTo(400);
+        assertThat(subjectRelation.statusCode()).isEqualTo(400);
+        assertThat(deleteNonOwnerRelation.statusCode()).isEqualTo(400);
         assertThat(tupleRepository.findAll()).isEmpty();
     }
 
     @Test
-    void bootstrapIsIdempotentForSameOwnerAndConflictsForDifferentOwner() throws Exception {
-        String token = registerAndIssueToken(SERVICE_ID, Set.of(BOOTSTRAP_SCOPE), BOOTSTRAP_SCOPE);
+    void bootstrapOwnerIsIdempotentForSameOwnerAndConflictsForDifferentOwner() throws Exception {
+        String token = registerAndIssueToken(SERVICE_ID, Set.of(OWNER_SCOPE), OWNER_SCOPE);
 
-        HttpResponse<String> first = bootstrap(token, NAMESPACE, "123", "user", "alice");
-        HttpResponse<String> retry = bootstrap(token, NAMESPACE, "123", "user", "alice");
-        HttpResponse<String> conflict = bootstrap(token, NAMESPACE, "123", "user", "bob");
+        HttpResponse<String> first = ownerRequest(
+                HttpMethod.POST, token, NAMESPACE, "123", null, "user", "alice", null);
+        HttpResponse<String> retry = ownerRequest(
+                HttpMethod.POST, token, NAMESPACE, "123", null, "user", "alice", null);
+        HttpResponse<String> conflict = ownerRequest(
+                HttpMethod.POST, token, NAMESPACE, "123", null, "user", "bob", null);
 
         assertThat(first.statusCode()).as(first.body()).isEqualTo(201);
         assertThat(retry.statusCode()).as(retry.body()).isEqualTo(200);
@@ -173,12 +263,13 @@ class BootstrapApiTest {
 
     @Test
     void rotatedClientSecretTakesEffect() throws Exception {
-        OAuthClient issued = registerClient(SERVICE_ID, Set.of(BOOTSTRAP_SCOPE));
+        OAuthClient issued = registerClient(SERVICE_ID, Set.of(OWNER_SCOPE));
         OAuthClient rotated = oauthClientService.rotateSecret(SERVICE_ID);
 
-        HttpResponse<String> oldSecret = tokenResponse(SERVICE_ID, issued.getSecret(), BOOTSTRAP_SCOPE);
-        String newToken = issueToken(SERVICE_ID, rotated.getSecret(), BOOTSTRAP_SCOPE);
-        HttpResponse<String> response = bootstrap(newToken, NAMESPACE, "123", "user", "alice");
+        HttpResponse<String> oldSecret = tokenResponse(SERVICE_ID, issued.getSecret(), OWNER_SCOPE);
+        String newToken = issueToken(SERVICE_ID, rotated.getSecret(), OWNER_SCOPE);
+        HttpResponse<String> response = ownerRequest(
+                HttpMethod.POST, newToken, NAMESPACE, "123", null, "user", "alice", null);
 
         assertThat(oldSecret.statusCode()).isNotEqualTo(200);
         assertThat(response.statusCode()).as(response.body()).isEqualTo(201);
@@ -186,7 +277,7 @@ class BootstrapApiTest {
 
     @Test
     void concurrentBootstrapRequestsCreateOnlyOneOwner() throws Exception {
-        String token = registerAndIssueToken(SERVICE_ID, Set.of(BOOTSTRAP_SCOPE), BOOTSTRAP_SCOPE);
+        String token = registerAndIssueToken(SERVICE_ID, Set.of(OWNER_SCOPE), OWNER_SCOPE);
         int requestCount = 4;
         ExecutorService executor = Executors.newFixedThreadPool(requestCount);
         CountDownLatch start = new CountDownLatch(1);
@@ -197,7 +288,8 @@ class BootstrapApiTest {
                 String subjectId = "user-" + i;
                 futures.add(executor.submit(() -> {
                     start.await(5, TimeUnit.SECONDS);
-                    return bootstrap(token, NAMESPACE, "123", "user", subjectId);
+                    return ownerRequest(
+                            HttpMethod.POST, token, NAMESPACE, "123", null, "user", subjectId, null);
                 }));
             }
             start.countDown();
@@ -254,24 +346,34 @@ class BootstrapApiTest {
         return httpClient.send(request, HttpResponse.BodyHandlers.ofString());
     }
 
-    private HttpResponse<String> bootstrap(
+    private HttpResponse<String> ownerRequest(
+            HttpMethod method,
             String token,
             String objectNamespace,
             String objectId,
+            String relation,
             String subjectType,
-            String subjectId)
+            String subjectId,
+            String subjectRelation)
             throws Exception {
-        String body = objectMapper.writeValueAsString(Map.of(
-                "object_namespace", objectNamespace,
-                "object_id", objectId,
-                "subject_type", subjectType,
-                "subject_id", subjectId));
+        Map<String, Object> payload = new HashMap<>();
+        payload.put("object_namespace", objectNamespace);
+        payload.put("object_id", objectId);
+        payload.put("subject_type", subjectType);
+        payload.put("subject_id", subjectId);
+        if (relation != null) {
+            payload.put("relation", relation);
+        }
+        if (subjectRelation != null) {
+            payload.put("subject_relation", subjectRelation);
+        }
+        String body = objectMapper.writeValueAsString(payload);
 
         HttpRequest.Builder builder = HttpRequest.newBuilder(
-                        URI.create(base() + "/api/anamericano/bootstrap"))
+                        URI.create(base() + "/api/anamericano/owner"))
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(body));
+                .method(method.name(), HttpRequest.BodyPublishers.ofString(body));
         if (token != null) {
             builder.header("Authorization", "Bearer " + token);
         }
@@ -281,5 +383,10 @@ class BootstrapApiTest {
 
     private String base() {
         return "http://localhost:" + port;
+    }
+
+    private enum HttpMethod {
+        POST,
+        DELETE
     }
 }

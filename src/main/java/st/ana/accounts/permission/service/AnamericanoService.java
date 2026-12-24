@@ -21,6 +21,8 @@ import java.util.regex.Pattern;
 @Slf4j
 public class AnamericanoService {
 
+    public static final String OWNER_RELATION = "owner";
+
     private static final Pattern VALID_INPUT = Pattern.compile("^[a-zA-Z0-9@._:-]+$");
     private static final int MAX_INPUT_LENGTH = 255;
 
