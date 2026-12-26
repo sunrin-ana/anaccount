@@ -2,6 +2,7 @@ package st.ana.accounts.oauth.server.dto;
 
 import org.jspecify.annotations.Nullable;
 
+import java.util.Map;
 import java.util.Set;
 
 public final class OAuthResponses {
@@ -16,6 +17,8 @@ public final class OAuthResponses {
             Set<String> authenticationMethods,
             Set<String> authorizationGrantTypes,
             Set<String> allowedRoles,
-            String amsRefer
+            String amsRefer,
+            Map<String, Object> clientSettings,
+            Map<String, Object> tokenSettings
     ) {}
 }

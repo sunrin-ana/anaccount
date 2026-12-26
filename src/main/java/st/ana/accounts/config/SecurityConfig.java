@@ -37,6 +37,7 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(
                                 "/login", "/oauth2/consent", "/device-code",
+                                "/console", "/console/**", "/api/console/**",
                                 "/css/**", "/images/**", "/error")
                         .permitAll()
                         .requestMatchers("/signup").hasRole("UNKNOWN")

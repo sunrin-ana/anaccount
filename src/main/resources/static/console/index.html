@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>An Account Console</title>
+    <link rel="preconnect" href="https://cdn.jsdelivr.net">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable.min.css">
+    <link rel="stylesheet" href="/console/styles.css">
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23334882'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='sans-serif' font-size='17' font-weight='700' fill='white'%3EA%3C/text%3E%3C/svg%3E">
+</head>
+<body>
+<div class="app-shell" id="app-shell">
+    <aside class="sidebar" id="sidebar">
+        <div class="brand">
+            <div class="brand-mark" aria-hidden="true">A</div>
+            <div class="brand-text">
+                <div class="brand-name">An Account</div>
+                <div class="brand-sub">Developer Console</div>
+            </div>
+        </div>
+
+        <nav class="nav" aria-label="주요 메뉴">
+            <button type="button" class="nav-item is-active" data-view="clients">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 3 4 7v5c0 5 3.4 8.3 8 9 4.6-.7 8-4 8-9V7l-8-4Z"/>
+                    <path d="m9 12 2 2 4-4"/>
+                </svg>
+                <span>OAuth 클라이언트</span>
+            </button>
+            <button type="button" class="nav-item" data-view="explorer">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="m8 9-4 3 4 3M16 9l4 3-4 3M13.5 5l-3 14"/>
+                </svg>
+                <span>API 호출</span>
+            </button>
+        </nav>
+
+        <section class="sidebar-section mastercode-section" aria-label="Master Code">
+            <div class="sidebar-label">Master Code</div>
+            <div class="mastercode-field">
+                <input id="mastercode-input" class="input mono mastercode-input" type="password"
+                       inputmode="numeric" maxlength="18" autocomplete="off" spellcheck="false"
+                       placeholder="18자리 마스터코드" aria-describedby="mastercode-hint">
+                <button type="button" class="icon-btn mastercode-toggle" id="mastercode-toggle"
+                        aria-label="마스터코드 표시 전환" title="표시 전환">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/>
+                        <circle cx="12" cy="12" r="3"/>
+                    </svg>
+                </button>
+            </div>
+            <div class="mastercode-meta">
+                <span id="mastercode-status" class="mastercode-status is-empty">
+                    <span class="status-dot"></span>
+                    <span id="mastercode-status-text">코드 없음</span>
+                </span>
+                <button type="button" class="link-btn" id="mastercode-clear">지우기</button>
+            </div>
+            <p class="sidebar-hint" id="mastercode-hint">
+                OAuth 관리 API는 <code>AnAMasterCode</code> 헤더가 필요합니다.
+                마스터코드는 짧은 주기로 갱신되니 요청 전 최신 코드를 입력하세요.
+            </p>
+        </section>
+
+        <div class="sidebar-footer">
+            <div id="session-card" class="session-card">
+                <div class="session-skeleton"></div>
+            </div>
+        </div>
+    </aside>
+
+    <div class="sidebar-scrim" id="sidebar-scrim"></div>
+
+    <div class="main-wrap">
+        <header class="topbar">
+            <button type="button" class="icon-btn mobile-menu-btn" id="menu-toggle" aria-label="메뉴 열기">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                    <path d="M4 7h16M4 12h16M4 17h16"/>
+                </svg>
+            </button>
+            <div class="topbar-title" id="topbar-title">OAuth 클라이언트</div>
+            <div class="topbar-actions">
+                <span class="origin-badge" id="origin-badge" title="현재 콘솔 오리진"></span>
+            </div>
+        </header>
+
+        <main class="main">
+            <!-- ==================== OAuth Clients ==================== -->
+            <section id="view-clients" class="view is-active" aria-labelledby="clients-heading">
+                <div class="view-header">
+                    <div>
+                        <h1 id="clients-heading">OAuth 클라이언트</h1>
+                        <p class="view-desc">An Account로 로그인하는 서드파티 클라이언트를 등록하고 관리합니다.</p>
+                    </div>
+                    <div class="view-actions">
+                        <button type="button" class="btn btn-ghost" id="clients-refresh">새로고침</button>
+                        <button type="button" class="btn btn-primary" id="client-new">
+                            <span aria-hidden="true">+</span> 새 클라이언트
+                        </button>
+                    </div>
+                </div>
+
+                <div class="clients-toolbar">
+                    <div class="search-box">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                            <circle cx="11" cy="11" r="7"/>
+                            <path d="m20 20-3.5-3.5"/>
+                        </svg>
+                        <input id="client-search" class="search-input" type="search"
+                               placeholder="이름, ID, scope로 검색" autocomplete="off" aria-label="클라이언트 검색">
+                    </div>
+                    <span class="clients-count" id="clients-count"></span>
+                </div>
+
+                <div id="clients-notice" class="notice" hidden></div>
+                <div id="client-list" class="client-list" aria-live="polite"></div>
+            </section>
+
+            <!-- ==================== API Explorer ==================== -->
+            <section id="view-explorer" class="view" aria-labelledby="explorer-heading" hidden>
+                <div class="view-header">
+                    <div>
+                        <h1 id="explorer-heading">API 호출</h1>
+                        <p class="view-desc">OAuth 토큰 발급과 An Account의 사용자·권한 API를 콘솔에서 바로 호출해 볼 수 있습니다.</p>
+                    </div>
+                </div>
+
+                <div class="explorer-grid">
+                    <div class="explorer-col">
+                        <section class="panel" aria-labelledby="token-panel-heading">
+                            <div class="panel-head">
+                                <div>
+                                    <h2 id="token-panel-heading">액세스 토큰 발급</h2>
+                                    <p class="panel-desc"><code>client_credentials</code> 그랜트로 서비스 Access Token을 발급합니다.</p>
+                                </div>
+                            </div>
+                            <div class="form-grid two">
+                                <div class="field">
+                                    <label for="token-client-id">Client ID</label>
+                                    <input class="input mono" id="token-client-id" list="client-id-options"
+                                           autocomplete="off" spellcheck="false"
+                                           placeholder="...accounts.ana.st">
+                                    <datalist id="client-id-options"></datalist>
+                                </div>
+                                <div class="field">
+                                    <label for="token-client-secret">Client Secret</label>
+                                    <input class="input mono" id="token-client-secret" type="password"
+                                           autocomplete="off" spellcheck="false" placeholder="발급받은 Secret">
+                                </div>
+                                <div class="field span-2">
+                                    <label for="token-scope">Scope <span class="label-note">(선택)</span></label>
+                                    <input class="input mono" id="token-scope" list="token-scope-options"
+                                           autocomplete="off" spellcheck="false"
+                                           placeholder="permission:owner:announcement">
+                                    <datalist id="token-scope-options"></datalist>
+                                </div>
+                            </div>
+                            <div class="panel-actions">
+                                <button type="button" class="btn btn-primary" id="issue-token-btn">토큰 발급</button>
+                                <span class="inline-hint">발급한 토큰은 이 탭 세션에만 보관됩니다.</span>
+                            </div>
+                            <div id="token-result" class="token-result" hidden></div>
+                        </section>
+
+                        <section class="panel" aria-labelledby="request-panel-heading">
+                            <div class="panel-head">
+                                <div>
+                                    <h2 id="request-panel-heading">요청 빌더</h2>
+                                    <p class="panel-desc">프리셋을 선택하거나 요청을 직접 작성합니다.</p>
+                                </div>
+                            </div>
+                            <div class="form-grid">
+                                <div class="field">
+                                    <label for="preset-select">엔드포인트 프리셋</label>
+                                    <select class="input" id="preset-select"></select>
+                                    <p class="field-hint" id="preset-hint"></p>
+                                </div>
+                                <div class="field">
+                                    <label for="auth-mode">인증 방식</label>
+                                    <select class="input" id="auth-mode">
+                                        <option value="session">Google 로그인 세션 (쿠키)</option>
+                                        <option value="bearer">Bearer Access Token</option>
+                                        <option value="mastercode">Master Code (AnAMasterCode)</option>
+                                        <option value="none">인증 없음</option>
+                                    </select>
+                                    <p class="field-hint" id="auth-mode-hint"></p>
+                                </div>
+                                <div class="field" id="bearer-field" hidden>
+                                    <label for="bearer-token-input">Access Token</label>
+                                    <input class="input mono" id="bearer-token-input" type="password"
+                                           autocomplete="off" spellcheck="false" placeholder="eyJhbGciOi...">
+                                    <p class="field-hint">토큰 발급 결과가 자동으로 채워집니다. 직접 붙여넣어도 됩니다.</p>
+                                </div>
+                                <div class="field">
+                                    <label for="request-path">요청 URL <span class="label-note">(현재 오리진 기준)</span></label>
+                                    <div class="method-path-row">
+                                        <select class="input method-select" id="request-method" aria-label="HTTP Method">
+                                            <option>GET</option>
+                                            <option>POST</option>
+                                            <option>PUT</option>
+                                            <option>PATCH</option>
+                                            <option>DELETE</option>
+                                        </select>
+                                        <input class="input mono" id="request-path" autocomplete="off" spellcheck="false"
+                                               placeholder="/api/anamericano/check">
+                                    </div>
+                                </div>
+                                <div class="field">
+                                    <div class="label-row">
+                                        <label for="request-body">요청 본문 <span class="label-note">(JSON)</span></label>
+                                        <div class="label-actions">
+                                            <span id="body-json-state" class="json-state"></span>
+                                            <button type="button" class="link-btn" id="format-body-btn">정리</button>
+                                        </div>
+                                    </div>
+                                    <textarea class="input mono code-area" id="request-body" rows="10"
+                                              spellcheck="false" placeholder='{"key": "value"}'></textarea>
+                                </div>
+                                <details class="advanced">
+                                    <summary>추가 헤더 (JSON)</summary>
+                                    <div class="field advanced-body">
+                                        <textarea class="input mono code-area" id="request-headers" rows="3"
+                                                  spellcheck="false" placeholder="{}">{}</textarea>
+                                    </div>
+                                </details>
+                            </div>
+                            <div class="panel-actions">
+                                <button type="button" class="btn btn-primary" id="send-request-btn">요청 보내기</button>
+                                <button type="button" class="btn btn-ghost" id="reset-request-btn">초기화</button>
+                            </div>
+                        </section>
+                    </div>
+
+                    <div class="explorer-col">
+                        <section class="panel response-panel" aria-labelledby="response-panel-heading">
+                            <div class="panel-head">
+                                <div>
+                                    <h2 id="response-panel-heading">응답</h2>
+                                    <p class="panel-desc" id="response-desc">요청을 보내면 결과가 여기에 표시됩니다.</p>
+                                </div>
+                                <button type="button" class="btn btn-ghost btn-sm" id="copy-response-btn" hidden>복사</button>
+                            </div>
+
+                            <div id="response-empty" class="empty-state">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <path d="M4 6h16M4 12h10M4 18h7"/>
+                                </svg>
+                                <p>아직 보낸 요청이 없습니다.</p>
+                                <p class="empty-sub">요청 빌더에서 API를 선택하고 <strong>요청 보내기</strong>를 눌러 보세요.</p>
+                            </div>
+
+                            <div id="response-content" hidden>
+                                <div class="response-summary">
+                                    <span id="response-status" class="status-pill"></span>
+                                    <span class="meta-text" id="response-duration"></span>
+                                    <span class="meta-text" id="response-size"></span>
+                                </div>
+                                <div class="response-url mono" id="response-url"></div>
+                                <div class="response-hint" id="response-hint" hidden></div>
+                                <div class="response-tabs" role="tablist" aria-label="응답 보기">
+                                    <button type="button" class="response-tab is-active" data-response-tab="body" role="tab" aria-selected="true">Body</button>
+                                    <button type="button" class="response-tab" data-response-tab="headers" role="tab" aria-selected="false">Headers</button>
+                                </div>
+                                <pre class="response-body mono" id="response-body-pane" tabindex="0"></pre>
+                                <pre class="response-body mono" id="response-headers-pane" tabindex="0" hidden></pre>
+                            </div>
+                        </section>
+                    </div>
+                </div>
+            </section>
+        </main>
+    </div>
+</div>
+
+<!-- Modal host -->
+<div id="modal-root" class="modal-root" hidden></div>
+
+<!-- Toast host -->
+<div id="toast-root" class="toast-root" aria-live="polite" aria-atomic="true"></div>
+
+<script type="module" src="/console/js/app.js"></script>
+</body>
+</html>

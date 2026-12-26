@@ -1,6 +1,7 @@
 package st.ana.accounts.oauth.server.controller;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -156,6 +157,17 @@ public class OAuthManagementController {
         }
     }
 
+    private Map<String, Object> fromJson(String json) {
+        if (json == null || json.isBlank()) {
+            return Map.of();
+        }
+        try {
+            return objectMapper.readValue(json, new TypeReference<Map<String, Object>>() {});
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("Failed to deserialize OAuth client settings", e);
+        }
+    }
+
     private OAuthResponses.OAuthClientResponse toResponse(OAuthClient client, boolean includeSecret) {
         return new OAuthResponses.OAuthClientResponse(
                 client.getId(),
@@ -167,6 +179,8 @@ public class OAuthManagementController {
                 client.getAuthenticationMethods(),
                 client.getAuthorizationGrantTypes(),
                 client.getAllowedRoles(),
-                client.getAmsRefer());
+                client.getAmsRefer(),
+                fromJson(client.getClientSettings()),
+                fromJson(client.getTokenSettings()));
     }
 }
